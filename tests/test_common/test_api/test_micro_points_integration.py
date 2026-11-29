@@ -339,6 +339,10 @@ def test_micro_contacts_match_final_surface_isovalues(monkeypatch, backend, pres
 @pytest.mark.parametrize('finite,chain', [(False, False), (False, True), (True, False)])
 def test_fault_micro_contacts_flow_through_dependencies(monkeypatch, finite, chain, pykeops):
     ii, descriptor, options = _fault_micro_model(finite, chain)
+    # The grid centre is a contact, checked for exact reproduction: no nugget. In the chain model the coarse
+    # field at the first contact (between the two faults) is ~6e6 and the weights ~6e7, with the old defaults
+    # too; the default nugget of 1e-6 would leave a misfit of ~60 at the centre.
+    options.micro_options.nugget = 0.
     from gempy_engine.API.interp_single._aux_faults_ops import _modify_faults_values_output
 
     normalized = []
@@ -586,6 +590,7 @@ def test_aligned_results_use_uncorrected_contact_gradients(monkeypatch, backend,
     ii.micro_points = MicroPoints(ii.micro_points.points, np.repeat(np.linalg.inv(a @ authored_basis)[None], 3, axis=0),
                                   ii.micro_points.nuggets, ii.micro_points.surface_indices, a)
     options.micro_options.preserve_macro_points = True
+    options.micro_options.nugget = 0.  # the contacts are checked for exact reproduction below
     options.evaluation_options.compute_scalar_gradient = gradient_output
     monkeypatch.setenv('GEMPY_FLAT_STACKS', str(backend == 'flat'))
     try:
@@ -800,7 +805,8 @@ def test_micro_bump_mesh_faces_one_way():
     evaluation.mesh_extraction_overlap = 'joint_contacts'
     mesh, = compute_model(ii, options, descriptor).dc_meshes
     vertices, faces = np.asarray(mesh.vertices), np.asarray(mesh.edges)
-    assert vertices[:, 2].max() > 0.54  # the contact pulls the horizon into a bump
+    # The contact pulls the horizon into a bump (peak 0.529 with the Matern 3/2 default, 0.547 with Matern 5/2).
+    assert vertices[:, 2].max() > 0.52
     normals = np.cross(vertices[faces[:, 1]] - vertices[faces[:, 0]], vertices[faces[:, 2]] - vertices[faces[:, 0]])
     # A single-valued bump over a horizon whose field increases upwards faces up everywhere.
     assert (normals[:, 2] < 0).sum() == 0
@@ -876,3 +882,86 @@ def test_preserved_rows_match_the_reference_micro_solve():
     # Preserved coarse points have residual 0; without their nugget these rows miss by nugget * weight.
     np.testing.assert_allclose(covariance[1:] @ weights, 0., atol=1e-12)
     assert np.abs(weights[1:]).max() * settings.nugget > 1e-6
+
+
+def test_micro_defaults_are_matern_3_2_with_a_nugget():
+    from gempy_engine.core.data.options.micro_anisotropic_options import MicroAnisotropicOptions
+    defaults = MicroAnisotropicOptions()
+    assert (defaults.kernel_type, defaults.nugget) == ("matern_3_2", 1e-6)
+    assert defaults.align_to_macro and defaults.kernel_range == 1.0 and not defaults.enabled
+
+
+def _folded_micro_model(flat, radius):
+    """One folded horizon (wavelength 0.35), 16 coarse points and 100 micro contacts with disc supports."""
+    def surface(x, y):
+        return 0.5 + 0.08 * np.sin(2 * np.pi * x / 0.35) * np.cos(2 * np.pi * y / 0.35)
+    coarse, fine = np.linspace(0.1, 0.9, 4), np.linspace(0.12, 0.88, 10)
+    sp, contacts = ([[x, y, surface(x, y)] for x in axis for y in axis] for axis in (coarse, fine))
+    metric = np.linalg.inv(np.diag([radius, radius, flat * radius]))
+    micro = MicroPoints(np.array(contacts), np.repeat(metric[None], len(contacts), axis=0),
+                        np.zeros(len(contacts)), np.zeros(len(contacts), dtype=int))
+    ii = InterpolationInput(SurfacePoints(np.array(sp)), Orientations(np.array([[0.5, 0.5, 0.5]]), np.array([[0., 0., 1.]])),
+                            EngineGrid.from_regular_grid(RegularGrid(orthogonal_extent=[0, 1, 0, 1, 0, 1],
+                                                                     regular_grid_shape=[4, 4, 4])),
+                            micro_points=micro)
+    options = InterpolationOptions.from_args(range=3., c_o=1., uni_degree=1, mesh_extraction=False)
+    options.micro_options.enabled = True  # defaults otherwise: aligned, Matern 3/2, nugget 1e-6
+    options.evaluation_options.number_octree_levels = 1
+    descriptor = InputDataDescriptor(TensorsStructure(np.array([len(sp)])), StacksStructure(
+        number_of_points_per_stack=np.array([len(sp)]), number_of_orientations_per_stack=np.array([1]),
+        number_of_surfaces_per_stack=np.array([1]), masking_descriptor=[StackRelationType.BASEMENT]))
+    return ii, options, descriptor
+
+
+def _micro_fit_warnings(*model):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        compute_model(*model)
+    return sorted({str(w.message).split(":")[0] for w in caught if str(w.message).startswith("micro_fit_")})
+
+
+@pytest.mark.parametrize("engine_backend", ["numpy", "numpy32", "torch"])
+def test_round_supports_do_not_warn(engine_backend):
+    """The study's safe default (round supports, Matern 3/2, nugget 1e-6) passes both checks, in float32 too."""
+    if engine_backend == "torch":
+        pytest.importorskip("torch")
+    BackendTensor._change_backend(AvailableBackends.PYTORCH if engine_backend == "torch" else AvailableBackends.numpy,
+                                  dtype="float32" if engine_backend != "numpy" else "float64")
+    try:
+        assert _micro_fit_warnings(*_folded_micro_model(flat=1., radius=0.15)) == []
+    finally:
+        BackendTensor._change_backend(AvailableBackends.numpy)
+
+
+def test_aligned_flat_supports_on_a_fold_warn():
+    """Discs turned to the coarse normal of a fold give a non-symmetric design with negative real eigenvalues."""
+    from gempy_engine.modules.evaluator import micro_correction
+    BackendTensor._change_backend(AvailableBackends.numpy, dtype="float64")
+    health = []
+    original = micro_correction.micro_fit_health
+    try:
+        micro_correction.micro_fit_health = lambda *args: health.append(original(*args)) or health[-1]
+        assert _micro_fit_warnings(*_folded_micro_model(flat=0.1, radius=0.3)) == ["micro_fit_invalid", "micro_fit_spiky"]
+        assert health[-1]["negative_eigenvalues"] > 0 and health[-1]["min_real_eigenvalue"] < -0.01
+        ii, options, descriptor = _folded_micro_model(flat=0.1, radius=0.3)
+        options.micro_options.align_to_macro = False  # one metric for every centre: symmetric and valid
+        assert "micro_fit_invalid" not in _micro_fit_warnings(ii, options, descriptor)
+    finally:
+        micro_correction.micro_fit_health = original
+        BackendTensor._change_backend(AvailableBackends.numpy)
+
+
+def test_micro_fit_health_rules():
+    from gempy_engine.modules.evaluator.micro_correction import MICRO_EIGENVALUE_LIMIT, micro_fit_health
+    eps = np.finfo(np.float64).eps
+    valid = micro_fit_health(np.eye(3) + 0.1, np.ones(3), np.array([0., 1.]), eps)
+    assert not valid["invalid"] and not valid["spiky"] and valid["min_real_eigenvalue"] is None  # Cholesky sufficed
+    invalid = micro_fit_health(np.array([[1., 2.], [0., -0.5]]), np.ones(2), np.array([0., 1.]), eps)
+    assert invalid["invalid"] and invalid["negative_eigenvalues"] == 1 and invalid["min_real_eigenvalue"] == -0.5
+    spiky = micro_fit_health(np.eye(2), np.array([30., -30.]), np.array([0., 1.]), eps)
+    assert spiky["spiky"] and spiky["spread_ratio"] == 60. and "condition_number" in spiky
+    flat = micro_fit_health(np.eye(2), np.array([30., -30.]), np.array([1., 1.]), eps)
+    assert flat["spread_ratio"] is None and not flat["spiky"]  # no spread at the data: no ratio
+    big = MICRO_EIGENVALUE_LIMIT + 1
+    unchecked = micro_fit_health(-np.eye(big), np.zeros(big), np.array([0., 1.]), eps)
+    assert not unchecked["eigenvalues_checked"] and not unchecked["invalid"]
