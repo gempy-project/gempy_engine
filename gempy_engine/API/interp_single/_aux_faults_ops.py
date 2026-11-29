@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 
 from gempy_engine.core.backend_tensor import BackendTensor
@@ -5,10 +7,104 @@ from gempy_engine.config import include_raw_scalar_fields
 from gempy_engine.core.data.kernel_classes.faults import FaultsData
 from gempy_engine.core.data.options import InterpolationOptions
 from gempy_engine.core.data.scalar_field_output import ScalarFieldOutput
+from gempy_engine.core.data.stack_relation_type import StackRelationType
 from gempy_engine.modules.faults.finite_faults import project_points_onto_surface
 
 
-def _grab_stack_fault_data(_all_stack_values_block, _interpolation_input_i, _stack_structure, grid_size:int) -> FaultsData:
+#: A point is on the low side of a fault when its fault value is at most this share of the fault's jump, on the high
+#: side when it is at least (1 - this share) of it; in between it lies on the fault surface and does not count.
+#: gempy_native uses the same rule (``gempy_native.stacks.FAULT_SIDE_TOLERANCE``).
+FAULT_SIDE_TOLERANCE = 1e-3
+
+
+def one_sided_fault_rows(fault_values_on_sp, jumps, tolerance: float = FAULT_SIDE_TOLERANCE) -> np.ndarray:
+    """Per fault row: whether no surface point lies on one of the fault's two sides.
+
+    ``fault_values_on_sp`` (faults, points) are the stack's fault values, shifted so
+    the fault's minimum over its reference points is 0; ``jumps`` (faults,) is the
+    difference of the fault's two unit values, the step of its block. Points on the
+    fault surface (values between the two bands) are ignored, so they cannot keep or
+    drop a relation, even when no reference point lies on the far side and the shift
+    sits on the fault surface. A fault with no jump, or a stack whose points all lie
+    on the fault, is one-sided.
+    """
+    values = np.asarray(fault_values_on_sp, dtype=np.float64)
+    jumps = np.asarray(jumps, dtype=np.float64).reshape(-1, 1)
+    low = values <= tolerance*jumps
+    high = values >= (1-tolerance)*jumps
+    return (jumps[:, 0] <= 0) | ~(low.any(axis=1) & high.any(axis=1))
+
+
+def _side_fault_jump(stack_structure, fault: int, unit_values) -> float | None:
+    """Step of a plain single-surface fault's block (its two unit values), or None when the rule does not apply.
+
+    Finite faults are excluded (their tapered values are not a side), and so are
+    multi-surface fault stacks and faults with an external or custom segmentation.
+    """
+    if stack_structure.number_of_surfaces_per_stack[fault] != 1 or stack_structure.null_space_flags[fault]:
+        return None
+    finite = stack_structure.faults_input_data
+    if finite is not None and finite[fault] is not None and finite[fault].finite_fault_defined:
+        return None
+    for custom in (stack_structure.interp_functions_per_stack, stack_structure.segmentation_functions_per_stack):
+        if custom is not None and custom[fault] is not None:
+            return None
+    first = int(stack_structure.unit_offsets[fault])
+    ids = np.asarray(unit_values[first:first + 2], dtype=np.float64)
+    return float(abs(ids[-1] - ids[0])) if len(ids) == 2 else None
+
+
+def _drop_one_sided_relations(all_stack_values_block, interpolation_input_i, stack_structure, grid_size: int,
+                              unit_values):
+    """Clear the relations of faults that leave all of the active stack's surface points on one side.
+
+    Their fault-drift column holds only the 1e-8 fill: it ends the layers at the
+    fault through a drift weight of about 1/1e-8, which depends on c_o and fails in
+    float32. Without the relation the stack continues across the fault, exactly as
+    with the relation removed by hand. Only layer stacks are checked: a fault stack
+    keeps the relations of the faults it ends at. Each stack is checked once per computation
+    (``fault_side_checks``, set up by ``compute_model``; None disables the check) on
+    its macro surface points: micro points never enter the fault-drift column. The
+    relation is cleared in ``faults_relations`` so every later reader (octree levels,
+    dual contouring, fixed-weight meshing) sees the same set.
+    """
+    checked = stack_structure.fault_side_checks
+    stack = stack_structure.stack_number
+    if checked is None or stack in checked or stack_structure.faults_relations is None:
+        return
+    checked.add(stack)
+    if stack_structure.masking_descriptor[stack] is StackRelationType.FAULT:
+        # A fault that ends at an older fault has all its data on one side by construction; that relation is the
+        # abutment (meshing crops the younger fault with it), so fault stacks keep their relations.
+        return
+    parents = [int(j) for j in np.flatnonzero(np.asarray(stack_structure.faults_relations[:, stack], dtype=bool))]
+    jumps = {j: _side_fault_jump(stack_structure, j, unit_values) for j in parents}
+    parents = [j for j in parents if jumps[j] is not None]
+    if not parents:
+        return
+    rows = np.asarray(BackendTensor.t.to_numpy(all_stack_values_block[parents]), dtype=np.float64)
+    on_sp = rows[:, grid_size:interpolation_input_i.macro_reference_size][:, interpolation_input_i.slice_feature]
+    if on_sp.shape[1] == 0:
+        return
+    for fault, drop in zip(parents, one_sided_fault_rows(on_sp, [jumps[j] for j in parents])):
+        if not drop:
+            continue
+        stack_structure.faults_relations[fault, stack] = False
+        warnings.warn(f"fault_one_sided: fault stack {fault} does not separate the data of stack {stack}: all its "
+                      f"surface points lie on one side of the fault, so the relation is dropped and the fault no "
+                      f"longer offsets or ends the layers of stack {stack}", UserWarning, stacklevel=2)
+
+
+def _grab_stack_fault_data(_all_stack_values_block, _interpolation_input_i, _stack_structure, grid_size:int,
+                           drop_one_sided: bool = False, unit_values=None) -> FaultsData:
+    """The active stack's fault values.
+
+    ``drop_one_sided`` (solve paths, with the root input's ``unit_values``) first
+    clears the relations of faults that leave all of the stack's data on one side.
+    """
+    if drop_one_sided:
+        _drop_one_sided_relations(_all_stack_values_block, _interpolation_input_i, _stack_structure, grid_size,
+                                  unit_values)
     fault_data = _interpolation_input_i.fault_values or FaultsData()
     fault_data.fault_values_everywhere = _all_stack_values_block[_stack_structure.active_faults_relations]
     fv_on_all_sp = fault_data.fault_values_everywhere[:, grid_size:_interpolation_input_i.macro_reference_size]

@@ -66,7 +66,9 @@ def process_chunk(state: InterpolationState, chunk: list[int]):
             _all_stack_values_block=state.all_stack_values_block,
             _interpolation_input_i=interpolation_input_i,
             _stack_structure=state.stack_structure,
-            grid_size=interpolation_input_i.grid.len_all_grids
+            grid_size=interpolation_input_i.grid.len_all_grids,
+            drop_one_sided=True,
+            unit_values=state.root_interpolation_input.unit_values
         )
         interpolation_input_i.fault_values = fault_input
 
