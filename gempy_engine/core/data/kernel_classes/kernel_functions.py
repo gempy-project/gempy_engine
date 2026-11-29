@@ -149,6 +149,35 @@ def cubic_cut_function_a(r, a):
     return 3.5 * (9 * z * z2 * z2 - 20 * z * z2 + 15 * z - 4) / (a * a)
 
 
+# Wendland C4 (psi_{3,2}, positive definite in up to 3D): (1-z)^6 (35 z^2 + 18 z + 3) / 3 for z < 1,
+# 0 beyond, in product form. Every term carries (1-z)^4 or more, so it and its first two
+# derivatives are 0 at the range. 56/3 = 18.666666666666668 as in native.
+
+def wendland_c4_function(r, a):
+    a = float(a)
+    z = _clamp_to_range(r / a)
+    u = 1 - z
+    u2 = u * u
+    # 3.0, not 3: pykeops turns an integer divisor into a rational constant evaluated in float32 (1e-8 off).
+    return u2 * u2 * u2 * (35 * z * z + 18 * z + 3) / 3.0
+
+
+def wendland_c4_function_p_div_r(r, a):
+    a = float(a)
+    z = _clamp_to_range(r / a)
+    u = 1 - z
+    u2 = u * u
+    return -18.666666666666668 * u2 * u2 * u * (5 * z + 1) / (a * a)
+
+
+def wendland_c4_function_a(r, a):
+    a = float(a)
+    z = _clamp_to_range(r / a)
+    u = 1 - z
+    u2 = u * u
+    return -18.666666666666668 * u2 * u2 * (1 + 4 * z - 35 * z * z) / (a * a)
+
+
 # ============================================================================
 # Denominator of the orientation-orientation term
 # ============================================================================
@@ -165,6 +194,12 @@ def cubic_orientation_denominator(r):
 
 def matern_5_2_orientation_denominator(r):
     # r is sqrt(d^2 + 1e-10), so r^2 is already bounded away from zero.
+    return r ** 2
+
+
+def wendland_c4_orientation_denominator(r):
+    # Smooth at the origin like Matern 5/2: the exact r^2 (r = sqrt(d^2 + 1e-10)).
+    # The term tends to 560 (1 - z)^4 / a^4.
     return r ** 2
 
 
@@ -211,4 +246,10 @@ class AvailableKernelFunctions(Enum):
         cubic_cut_function, cubic_cut_function_p_div_r, cubic_cut_function_a,
         consume_sq_distance=False, _kernel_name='cubic_cut',
         orientation_denominator=cubic_orientation_denominator
+    )
+    # Compactly supported Wendland C4; needs the exact orientation term to stay positive definite.
+    wendland_c4 = KernelFunction(
+        wendland_c4_function, wendland_c4_function_p_div_r, wendland_c4_function_a,
+        consume_sq_distance=False, _kernel_name='wendland_c4',
+        orientation_denominator=wendland_c4_orientation_denominator
     )

@@ -1,8 +1,11 @@
-"""Kernels cut at the range: cubic_cut.
+"""Kernels cut at the range: cubic_cut and wendland_c4.
 
 cubic_cut is the cubic without its constant (as AvailableKernelFunctions.cubic) for r < a and its
 value at r = a, -1, beyond, with zero derivatives there. The uncut cubic polynomial grows again past
 the range and is not a covariance once the range is below the data distances.
+
+wendland_c4 is the Wendland C4 covariance (1-z)^6 (35 z^2 + 18 z + 3) / 3, 0 beyond the range, with
+the exact orientation term (like Matern 5/2).
 """
 import numpy as np
 import pytest
@@ -14,7 +17,7 @@ from gempy_engine.core.data import InterpolationOptions, Orientations, SurfacePo
 from gempy_engine.core.data.engine_grid import EngineGrid
 from gempy_engine.core.data.input_data_descriptor import InputDataDescriptor
 from gempy_engine.core.data.interpolation_input import InterpolationInput
-from gempy_engine.core.data.kernel_classes.kernel_functions import AvailableKernelFunctions
+from gempy_engine.core.data.kernel_classes.kernel_functions import AvailableKernelFunctions, cubic_orientation_denominator
 from gempy_engine.core.data.options import KernelOptions
 from gempy_engine.core.data.regular_grid import RegularGrid
 from gempy_engine.core.data.stack_relation_type import StackRelationType
@@ -23,9 +26,9 @@ from gempy_engine.modules.kernel_constructor.kernel_constructor_interface import
 from .test_orientation_term import _drift_free_eigenvalues, _dense_orientations_model
 from ....conftest import Requirements, REQUIREMENT_LEVEL
 
-CUT_KERNELS = [AvailableKernelFunctions.cubic_cut]
+CUT_KERNELS = [AvailableKernelFunctions.cubic_cut, AvailableKernelFunctions.wendland_c4]
 # Value, C'(r)/r and C''(r) beyond the range.
-BEYOND = {AvailableKernelFunctions.cubic_cut: (-1., 0., 0.)}
+BEYOND = {AvailableKernelFunctions.cubic_cut: (-1., 0., 0.), AvailableKernelFunctions.wendland_c4: (0., 0., 0.)}
 
 
 @pytest.fixture
@@ -82,7 +85,7 @@ def test_cubic_cut_is_the_cubic_inside_the_range():
 
 
 @pytest.mark.parametrize('seed', [0, 1])
-@pytest.mark.parametrize('range_', [0.3, 0.6, 1.2])
+@pytest.mark.parametrize('range_', [0.3, 0.6, 1.2, 3.0])
 @pytest.mark.parametrize('kernel', CUT_KERNELS, ids=lambda k: k.name)
 def test_dense_orientations_have_no_negative_drift_free_eigenvalue(float64_numpy, kernel, range_, seed):
     eigenvalues = _drift_free_eigenvalues(kernel, range_, seed)
@@ -93,6 +96,31 @@ def test_uncut_cubic_is_indefinite_below_the_data_distances(float64_numpy):
     """Control for the test above: the same system with the stored cubic at range 0.3."""
     eigenvalues = _drift_free_eigenvalues(AvailableKernelFunctions.cubic, 0.3)
     assert eigenvalues.min() < -1e-2 * eigenvalues.max()
+
+
+def test_wendland_c4_value_and_orientation_term():
+    f = AvailableKernelFunctions.wendland_c4.value
+    a = 0.8
+    z = np.linspace(0, 1, 101)
+    # Expanded: 1 - 28/3 z^2 + 70 z^4 - 448/3 z^5 + 140 z^6 - 64 z^7 + 35/3 z^8.
+    expanded = 1 - 28 / 3 * z ** 2 + 70 * z ** 4 - 448 / 3 * z ** 5 + 140 * z ** 6 - 64 * z ** 7 + 35 / 3 * z ** 8
+    np.testing.assert_allclose(f.base_function(a * z, a), expanded, rtol=0, atol=1e-13)  # expanded form cancels near z = 1
+    assert f.base_function(np.array([0.]), a)[0] == 1.
+    assert f.consume_sq_distance is False
+    # (C'' - C'/r) / r^2 = 560 (1 - z)^4 / a^4, finite at r = 0, where r = sqrt(d^2 + 1e-10).
+    d = np.concatenate(([0., 1e-8, 1e-6, 1e-4], np.linspace(1e-3, 1.2 * a, 60)))
+    r = np.sqrt(d ** 2 + 1e-10)
+    term = (f.second_derivative(r, a) - f.derivative_div_r(r, a)) / f.orientation_denominator(r)
+    np.testing.assert_allclose(term, 560 * np.clip(1 - r / a, 0, 1) ** 4 / a ** 4, rtol=1e-7, atol=1e-9 / a ** 4)  # numerator cancels at r ~ 1e-5
+    assert np.array_equal(f.orientation_denominator(r), r ** 2)
+
+
+def test_wendland_c4_needs_the_exact_orientation_term(float64_numpy, monkeypatch):
+    """Control: with the cubic's r^2 + 1e-5 the dense orientations make Wendland indefinite."""
+    kernel = AvailableKernelFunctions.wendland_c4
+    monkeypatch.setattr(kernel.value, 'orientation_denominator', cubic_orientation_denominator)
+    eigenvalues = _drift_free_eigenvalues(kernel, 0.6)
+    assert eigenvalues.min() < -1e-7 * eigenvalues.max()
 
 
 def _small_model(kernel, range_, resolution=12):
