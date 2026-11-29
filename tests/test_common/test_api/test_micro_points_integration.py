@@ -1,3 +1,4 @@
+import warnings
 import numpy as np
 import pytest
 
@@ -803,3 +804,75 @@ def test_micro_bump_mesh_faces_one_way():
     normals = np.cross(vertices[faces[:, 1]] - vertices[faces[:, 0]], vertices[faces[:, 2]] - vertices[faces[:, 0]])
     # A single-valued bump over a horizon whose field increases upwards faces up everywhere.
     assert (normals[:, 2] < 0).sum() == 0
+
+
+def _preserved_duplicate_model(duplicate=None, nugget=1e-6):
+    """Two flat horizons (z = 0.5 and 0.3) and one micro contact on the upper one.
+
+    ``duplicate``: None, ``'same'`` (a second upper point at (0.5, 0.5, 0.5)) or ``'other'``
+    (a lower-horizon point at that same location).
+    """
+    xy = np.array([[x, y] for x in (0.15, 0.5, 0.85) for y in (0.15, 0.5, 0.85)])
+    upper = np.column_stack((xy, np.full(len(xy), 0.5)))
+    lower = np.column_stack((xy, np.full(len(xy), 0.3)))
+    if duplicate == 'same':
+        upper = np.vstack((upper, [[0.5, 0.5, 0.5]]))
+    elif duplicate == 'other':
+        lower = np.vstack((lower, [[0.5, 0.5, 0.5]]))
+    sp = np.vstack((upper, lower))
+    orientations = Orientations(dip_positions=np.array([[0.5, 0.5, 0.4]]), dip_gradients=np.array([[0., 0., 1.]]))
+    micro = MicroPoints(np.array([[0.32, 0.33, 0.56]]), np.array([np.diag([6.] * 3)]), np.array([0.]), np.array([0]))
+    grid = EngineGrid.from_regular_grid(RegularGrid(orthogonal_extent=[0, 1, 0, 1, 0, 1], regular_grid_shape=[3, 3, 3]))
+    ii = InterpolationInput(SurfacePoints(sp), orientations, grid, micro_points=micro)
+    options = InterpolationOptions.from_args(range=3., c_o=1., uni_degree=1, mesh_extraction=False)
+    options.evaluation_options.number_octree_levels = 1
+    options.micro_options.enabled = True
+    options.micro_options.align_to_macro = False
+    options.micro_options.nugget = nugget
+    descriptor = InputDataDescriptor(TensorsStructure(np.array([len(upper), len(lower)])), StacksStructure(
+        number_of_points_per_stack=np.array([len(sp)]), number_of_orientations_per_stack=np.array([1]),
+        number_of_surfaces_per_stack=np.array([2]), masking_descriptor=[StackRelationType.BASEMENT]))
+    return ii, options, descriptor
+
+
+def _fitted_micro_weights(ii, options, descriptor):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        output = compute_model(ii, options, descriptor).octrees_output[0].outputs[0]
+    singular = [w for w in caught if 'singular' in str(w.message)]
+    correction = output.exported_fields.micro_correction
+    return BackendTensor.t.to_numpy(correction.weights), BackendTensor.t.to_numpy(correction.points), singular
+
+
+@pytest.mark.parametrize('engine_backend', ['numpy', 'torch'])
+@pytest.mark.parametrize('duplicate', ['same', 'other'])
+def test_coincident_preserved_points_take_the_micro_nugget(duplicate, engine_backend):
+    """Two preserved coarse points at one location gave the fine system two equal rows and no nugget."""
+    if engine_backend == 'torch':
+        pytest.importorskip('torch')
+    BackendTensor._change_backend(AvailableBackends.PYTORCH if engine_backend == 'torch' else AvailableBackends.numpy,
+                                  dtype='float64')
+    reference, _, singular = _fitted_micro_weights(*_preserved_duplicate_model(None))
+    assert not singular
+    weights, centers, singular = _fitted_micro_weights(*_preserved_duplicate_model(duplicate))
+    assert not singular
+    # Both copies are in the fine system: the contact, then every preserved coarse point.
+    assert len(centers) == 1 + 19
+    assert (np.all(centers == [0.5, 0.5, 0.5], axis=1)).sum() == 2
+    assert np.all(np.isfinite(weights))
+    assert np.abs(weights).max() < 10 * np.abs(reference).max()
+
+
+def test_preserved_rows_match_the_reference_micro_solve():
+    """micro_reference puts the nugget on every row; the preserved rows of the fit must satisfy that system."""
+    from tests.test_common.test_modules.test_evaluator.micro_reference import build_micro_covariance
+    BackendTensor._change_backend(AvailableBackends.numpy, dtype='float64')
+    ii, options, descriptor = _preserved_duplicate_model(None, nugget=0.05)
+    weights, centers, singular = _fitted_micro_weights(ii, options, descriptor)
+    assert not singular
+    settings = options.micro_options
+    matrices = np.repeat(ii.micro_points.anisotropy_matrices, len(centers), axis=0)  # one contact: one metric
+    covariance = build_micro_covariance(centers, matrices, settings.kernel_range, settings.kernel_type, settings.nugget)
+    # Preserved coarse points have residual 0; without their nugget these rows miss by nugget * weight.
+    np.testing.assert_allclose(covariance[1:] @ weights, 0., atol=1e-12)
+    assert np.abs(weights[1:]).max() * settings.nugget > 1e-6
