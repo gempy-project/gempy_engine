@@ -21,6 +21,9 @@ class Solutions:
     gravity: np.ndarray = None
     magnetics: np.ndarray = None
     micro_point_results: Optional[MicroPointResults] = None
+    #: Fault relations the solve used: the input's, without those of faults that leave all of a stack's data on one
+    #: side (set by ``compute_model``; None when the input had none). Field queries rebuild with this matrix.
+    faults_relations: Optional[np.ndarray] = None
 
     debug_input_data: dict = {}
     
