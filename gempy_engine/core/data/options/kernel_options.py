@@ -26,7 +26,7 @@ class KernelOptions:
     gi_res: float = 2.
     number_dimensions: int = 3
 
-    kernel_function: AvailableKernelFunctions = AvailableKernelFunctions.exponential
+    kernel_function: AvailableKernelFunctions = AvailableKernelFunctions.cubic
     kernel_solver: Solvers = Solvers.DEFAULT
 
     compute_condition_number: bool = False
@@ -109,7 +109,7 @@ class KernelOptions:
             i_res (float, optional): Resolution for `i`. Defaults to 4.0.
             gi_res (float, optional): Resolution for `gi`. Defaults to 2.0.
             number_dimensions (int, optional): Number of dimensions. Defaults to 3.
-            kernel_function (AvailableKernelFunctions, optional): The function used for the kernel. Defaults to AvailableKernelFunctions.exponential.
+            kernel_function (AvailableKernelFunctions, optional): The function used for the kernel. Defaults to AvailableKernelFunctions.cubic.
             compute_condition_number (bool, optional): Whether to compute the condition number. Defaults to False.
             kernel_solver (Solvers, optional): Solver for the kernel. Defaults to Solvers.DEFAULT.
             fault_drift_equilibration (bool, optional): Scale fault rows and columns before solving. Defaults to True.

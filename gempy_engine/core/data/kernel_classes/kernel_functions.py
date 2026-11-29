@@ -15,8 +15,11 @@ def _exp(values):
 # NumPy implementations (always available)
 # ============================================================================
 def cubic_function(r, a):
+    # The covariance and the evaluation only use differences of kernel values, so the constant 1
+    # of the cubic cancels. Leaving it out keeps the values near r = 0 small instead of close to 1,
+    # which float32 would otherwise lose to cancellation. The model does not change.
     a = float(a)
-    return 1 - 7 * (r / a) ** 2 + 35 * r ** 3 / (4 * a ** 3) - 7 * r ** 5 / (2 * a ** 5) + 3 * r ** 7 / (4 * a ** 7)
+    return - 7 * (r / a) ** 2 + 35 * r ** 3 / (4 * a ** 3) - 7 * r ** 5 / (2 * a ** 5) + 3 * r ** 7 / (4 * a ** 7)
 
 
 def cubic_function_p_div_r(r, a):
