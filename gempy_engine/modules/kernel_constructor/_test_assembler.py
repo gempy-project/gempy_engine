@@ -39,6 +39,7 @@ def _test_covariance_items(
             dm,
             k_a,
             k_p_ref,
+            kernel_f.orientation_denominator,
             ki.nugget_grad,
             options.nugget_implementation,
             execution_mode,

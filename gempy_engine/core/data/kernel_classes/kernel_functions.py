@@ -110,6 +110,30 @@ def matern_function_5_2_a_numpy(r: np.ndarray, a: float) -> np.ndarray:
 
 
 # ============================================================================
+# Denominator of the orientation-orientation term
+# ============================================================================
+# The gradient covariance has the term h_u h_v (C''(r) - C'(r)/r) / r^2. Its
+# numerator vanishes like r^2 at r = 0, so the exact r^2 is safe. Each rule gets
+# the kernel's own distance: sqrt(d^2 + 1e-10) when consume_sq_distance is
+# False, the plain d^2 when it is True. Plain operators only, so pykeops
+# LazyTensors work in SYMBOLIC mode.
+
+def cubic_orientation_denominator(r):
+    # Kept as it was: the cubic term vanishes at r = 0 and its results must not move.
+    return r ** 2 + 1e-5
+
+
+def matern_5_2_orientation_denominator(r):
+    # r is sqrt(d^2 + 1e-10), so r^2 is already bounded away from zero.
+    return r ** 2
+
+
+def exponential_orientation_denominator(sq_r):
+    # The exponential consumes d^2, so its distance is the squared one.
+    return sq_r + 1e-10
+
+
+# ============================================================================
 # KernelFunction with dual-backend support
 # ============================================================================
 
@@ -120,6 +144,7 @@ class KernelFunction:
     second_derivative: Callable
     consume_sq_distance: bool
     _kernel_name: str = ""  # Used for torch lookup
+    orientation_denominator: Callable = cubic_orientation_denominator  # r^2 of the orientation-orientation term
 
 
 class AvailableKernelFunctions(Enum):
@@ -128,13 +153,16 @@ class AvailableKernelFunctions(Enum):
         cubic_function_p_div_r,
         cubic_function_a,
         consume_sq_distance=False, 
-        _kernel_name='cubic'
+        _kernel_name='cubic',
+        orientation_denominator=cubic_orientation_denominator
     )
     exponential = KernelFunction(
         exp_function_numpy, exp_function_p_div_r_numpy, exp_function_a_numpy,
-        consume_sq_distance=True, _kernel_name='exponential'
+        consume_sq_distance=True, _kernel_name='exponential',
+        orientation_denominator=exponential_orientation_denominator
     )
     matern_5_2 = KernelFunction(
         matern_function_5_2_numpy, matern_function_5_2_p_div_r_numpy, matern_function_5_2_a_numpy,
-        consume_sq_distance=False, _kernel_name='matern_5_2'
+        consume_sq_distance=False, _kernel_name='matern_5_2',
+        orientation_denominator=matern_5_2_orientation_denominator
     )
