@@ -143,7 +143,7 @@ def create_grad_kernel(
     k_a, k_p_ref, k_p_rest, k_ref_ref, k_ref_rest, k_rest_ref, k_rest_rest = \
         _compute_all_kernel_terms(a, kernel_f, dm.r_ref_ref, dm.r_ref_rest, dm.r_rest_ref, dm.r_rest_rest)
 
-    sigma_0_grad = (+1) * dm.hu * dm.hv / (dm.r_ref_ref ** 2 + 1e-5) * (- k_p_ref + k_a) - k_p_ref * dm.perp_matrix
+    sigma_0_grad = (+1) * dm.hu * dm.hv / kernel_f.orientation_denominator(dm.r_ref_ref) * (- k_p_ref + k_a) - k_p_ref * dm.perp_matrix
     sigma_0_sp_grad = -options.gi_res * (dm.hu_ref_grad * k_p_ref - dm.hu_rest_grad * k_p_rest)
 
     # region drift

@@ -33,6 +33,7 @@ def get_covariance(
         dm,
         k_a,
         k_p_ref,
+        options.kernel_function.value.orientation_denominator,
         ki.nugget_grad,
         options.nugget_implementation,
         execution_mode,
@@ -70,11 +71,12 @@ def _get_cov_grad(
         dm,
         k_a,
         k_p_ref,
+        orientation_denominator,
         nugget,
         nugget_implementation: NuggetImplementation,
         execution_mode: KernelExecutionMode = KernelExecutionMode.DENSE,
 ):
-    cov_grad = dm.hu * dm.hv / (dm.r_ref_ref ** 2 + 1e-5) * (- k_p_ref + k_a) - k_p_ref * dm.perp_matrix  # C
+    cov_grad = dm.hu * dm.hv / orientation_denominator(dm.r_ref_ref) * (- k_p_ref + k_a) - k_p_ref * dm.perp_matrix  # C
     if nugget_implementation is NuggetImplementation.LEGACY:
         return _get_cov_grad_legacy(cov_grad, dm, nugget, execution_mode)
 
