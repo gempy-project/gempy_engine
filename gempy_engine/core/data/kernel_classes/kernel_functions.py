@@ -113,6 +113,43 @@ def matern_function_5_2_a_numpy(r: np.ndarray, a: float) -> np.ndarray:
 
 
 # ============================================================================
+# Kernels cut at the range
+# ============================================================================
+# z = r / a is clamped at 1, so beyond the range every term keeps its value at z = 1. The terms
+# are written in z so that these values come out exact (-7 + 8.75 - 3.5 + 0.75 = -1,
+# -14 + 26.25 - 17.5 + 5.25 = 0, 9 - 20 + 15 - 4 = 0): the derivatives are exactly 0 there.
+
+def _clamp_to_range(z):
+    """min(z, 1) elementwise for z >= 0: numpy arrays, torch tensors and pykeops LazyTensors."""
+    # Integer bounds: pykeops encodes them as ClampInt; torch and numpy clamp exactly.
+    return z.clamp(0, 1) if hasattr(z, "clamp") else np.clip(z, 0, 1)
+
+
+def cubic_cut_function(r, a):
+    # The cubic without its constant 1 (as cubic_function) for r < a. It reaches -1 at r = a with
+    # its first three derivatives 0 and stays there: 1 + C is the compactly supported cubic
+    # covariance, which the uncut polynomial is not once the range is below the data distances.
+    a = float(a)
+    z = _clamp_to_range(r / a)
+    z2 = z * z
+    return -7 * z2 + 8.75 * z2 * z - 3.5 * z2 * z2 * z + 0.75 * z2 * z2 * z2 * z
+
+
+def cubic_cut_function_p_div_r(r, a):
+    a = float(a)
+    z = _clamp_to_range(r / a)
+    z2 = z * z
+    return (-14 + 26.25 * z - 17.5 * z * z2 + 5.25 * z * z2 * z2) / (a * a)
+
+
+def cubic_cut_function_a(r, a):
+    a = float(a)
+    z = _clamp_to_range(r / a)
+    z2 = z * z
+    return 3.5 * (9 * z * z2 * z2 - 20 * z * z2 + 15 * z - 4) / (a * a)
+
+
+# ============================================================================
 # Denominator of the orientation-orientation term
 # ============================================================================
 # The gradient covariance has the term h_u h_v (C''(r) - C'(r)/r) / r^2. Its
@@ -168,4 +205,10 @@ class AvailableKernelFunctions(Enum):
         matern_function_5_2_numpy, matern_function_5_2_p_div_r_numpy, matern_function_5_2_a_numpy,
         consume_sq_distance=False, _kernel_name='matern_5_2',
         orientation_denominator=matern_5_2_orientation_denominator
+    )
+    # The cubic held at its range value beyond the range; it keeps the cubic's orientation term.
+    cubic_cut = KernelFunction(
+        cubic_cut_function, cubic_cut_function_p_div_r, cubic_cut_function_a,
+        consume_sq_distance=False, _kernel_name='cubic_cut',
+        orientation_denominator=cubic_orientation_denominator
     )
