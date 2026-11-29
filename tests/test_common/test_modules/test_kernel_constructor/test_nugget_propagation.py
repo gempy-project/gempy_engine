@@ -65,12 +65,8 @@ def test_surface_nugget_modes_have_expected_covariance(simple_model_2, mode, exp
 
     covariance_delta = BackendTensor.t.to_numpy(covariance - zero_nugget_covariance)
     expected = np.zeros((9, 9))
-    expected_orientation = (
-        [0.25, 0.25, 0.25, 0.25]
-        if mode is NuggetImplementation.LEGACY
-        else [0.25, 0.5, 0.25, 0.5]
-    )
-    expected[:4, :4] = np.diag(expected_orientation)
+    # Every mode puts each orientation's own nugget on its gradient rows (the G_x rows, then the G_y rows).
+    expected[:4, :4] = np.diag([0.25, 0.5, 0.25, 0.5])
     expected[4:, 4:] = expected_surface_block
     np.testing.assert_allclose(covariance_delta, options.kernel_options.c_o * expected, rtol=1e-6, atol=1e-5)
 
