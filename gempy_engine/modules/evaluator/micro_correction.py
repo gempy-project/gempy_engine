@@ -105,8 +105,10 @@ def fit_micro_correction(interpolation_input, macro_values, options, surface_siz
     design = build_micro_design_matrix(centers, centers, matrices, settings.kernel_range, settings.kernel_type)
     diagonal = tensor(micro.nuggets) + settings.nugget
     if settings.preserve_macro_points:
-        diagonal = (torch.cat((diagonal, macro_values.new_zeros(len(macro_points)))) if is_torch else
-                    np.concatenate((diagonal, np.zeros(len(macro_points)))))
+        # The global nugget goes on the preserved rows too, or two coarse points at one location give
+        # equal rows and a singular system. Per-contact nuggets stay on the contact rows.
+        diagonal = (torch.cat((diagonal, macro_values.new_zeros(len(macro_points)) + settings.nugget)) if is_torch else
+                    np.concatenate((diagonal, np.zeros(len(macro_points)) + settings.nugget)))
     design = design + (torch.diag(diagonal) if is_torch else np.diag(diagonal))
     rhs = (torch.cat((residuals, macro_values.new_zeros(len(macro_points)))) if is_torch and settings.preserve_macro_points
            else np.concatenate((residuals, np.zeros(len(macro_points)))) if settings.preserve_macro_points else residuals)
