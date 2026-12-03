@@ -55,6 +55,67 @@ def micro_evaluation_options(options, interpolation_input):
     return updated
 
 
+# Fit checks (conditioning study, experiment V7). The same rules live in gempy_native/micro.py.
+MICRO_SPIKY_RATIO = 50.         # sum |w| / coarse field spread at the data; above this the fit may spike
+MICRO_EIGENVALUE_LIMIT = 2000   # centres; above this the eigenvalues are not computed (O(n^3), ~1 s at 2000)
+_ROUNDING_FACTOR = 10.          # negative real parts within 10 eps ||K||_F are rounding, not an invalid design
+
+
+def micro_fit_health(design, weights, data_values, eps):
+    """Health of a fitted micro system, in float64 on the host.
+
+    design: the fine design with its nugget diagonal (non-symmetric when the supports differ); weights: the
+    applied fine weights; data_values: the coarse field at the stack's coarse points and micro contacts;
+    eps: machine epsilon of the dtype the design was computed in.
+
+    ``invalid``: the design has eigenvalues with negative real part beyond rounding. Every real part is at least
+    the smallest eigenvalue of the symmetric part, so a Cholesky of (K + K^T)/2 + tol I that succeeds proves the
+    design valid; only when it fails are the eigenvalues computed. Above MICRO_EIGENVALUE_LIMIT centres neither runs.
+    ``spiky``: sum |w| over the coarse field's spread at the data points exceeds MICRO_SPIKY_RATIO. The study
+    measured the spread over the grid, which is larger, so this ratio errs towards warning.
+    """
+    n = len(design)
+    tolerance = _ROUNDING_FACTOR * eps * float(np.linalg.norm(design))
+    health = dict(centers=n, eigenvalues_checked=True, negative_eigenvalues=0, min_real_eigenvalue=None,
+                  weights_l1=float(np.abs(weights).sum()), field_spread=float(np.ptp(data_values)) if len(data_values) else 0.,
+                  spread_ratio=None, invalid=False, spiky=False)
+    if n > MICRO_EIGENVALUE_LIMIT:
+        health["eigenvalues_checked"] = False  # skipped outright: no O(n^3) work and no n x n temporaries
+    else:
+        try:
+            np.linalg.cholesky(0.5 * (design + design.T) + tolerance * np.eye(n))
+        except np.linalg.LinAlgError:
+            real = np.linalg.eigvals(design).real
+            health.update(negative_eigenvalues=int((real < -tolerance).sum()), min_real_eigenvalue=float(real.min()))
+            health["invalid"] = health["negative_eigenvalues"] > 0
+    if np.isfinite(health["field_spread"]) and health["field_spread"] > 0:
+        health["spread_ratio"] = health["weights_l1"] / health["field_spread"]
+        health["spiky"] = health["spread_ratio"] > MICRO_SPIKY_RATIO
+    if (health["invalid"] or health["spiky"]) and n <= MICRO_EIGENVALUE_LIMIT:
+        health["condition_number"] = float(np.linalg.cond(design))  # information only, and only when warning
+    return health
+
+
+def warn_micro_fit_health(health, stack_index=None):
+    """Warn with stable prefixes ``micro_fit_invalid`` / ``micro_fit_spiky``; the condition number is information."""
+    if not (health["invalid"] or health["spiky"]):
+        return
+    where = "" if stack_index is None else f" on stack {stack_index}"
+    condition = ""
+    if "condition_number" in health:
+        condition = f"; condition number {health['condition_number']:.3g} (information only)"
+    if health["invalid"]:
+        warnings.warn(f"micro_fit_invalid: the micro-point design{where} has {health['negative_eigenvalues']} "
+                      f"eigenvalues with negative real part (smallest {health['min_real_eigenvalue']:.3g}, "
+                      f"{health['centers']} centres). Aligned supports whose orientation varies inside a support make "
+                      f"the fine system invalid; use round supports, a smaller radius or align_to_macro=False"
+                      f"{condition}.", RuntimeWarning, stacklevel=3)
+    if health["spiky"]:
+        warnings.warn(f"micro_fit_spiky: the micro-point weights{where} sum to {health['spread_ratio']:.3g} times the "
+                      f"coarse field's spread at the data ({health['centers']} centres); the correction may spike "
+                      f"between the points{condition}.", RuntimeWarning, stacklevel=3)
+
+
 def fit_micro_correction(interpolation_input, macro_values, options, surface_sizes, macro_gradients=None):
     micro = interpolation_input.micro_points
     settings = options.micro_options
@@ -119,6 +180,10 @@ def fit_micro_correction(interpolation_input, macro_values, options, surface_siz
         warnings.warn("Micro-point system is singular; using least-squares fit", RuntimeWarning, stacklevel=2)
     if not (torch.isfinite(fitted).all() if is_torch else np.isfinite(fitted).all()):
         raise ValueError("Micro-point fit produced non-finite weights")
+    host = (lambda value: value.detach().cpu().double().numpy()) if is_torch else (lambda value: np.asarray(value, dtype=np.float64))
+    eps = float(torch.finfo(macro_values.dtype).eps if is_torch else np.finfo(macro_values.dtype).eps)
+    warn_micro_fit_health(micro_fit_health(host(design), host(fitted * settings.strength),
+                                           np.concatenate((host(macro_sp), host(contact_values))), eps))
     return MicroCorrection(centers, matrices, fitted * settings.strength, settings.kernel_range,
                            settings.kernel_type, surface_isovalues,
                            gradient_scale=1.0 / options.kernel_options.gi_res)
