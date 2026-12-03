@@ -913,6 +913,47 @@ def _folded_micro_model(flat, radius):
     return ii, options, descriptor
 
 
+def _layered_micro_model(gap=None, fault=False, surfaces=2, amplitude=0.08, kernel="matern_3_2", radius=0.15):
+    """Folded horizons 0.15 apart (16 coarse points and 36 round-support contacts each), alignment off.
+
+    gap: one more contact of the upper surface, that far above a contact of the lower one (a valid but spiky fit).
+    fault: a vertical fault stack (x = 0.5) in front, acting on the horizons.
+    """
+    def surface(x, y):
+        return 0.4 + amplitude * np.sin(2 * np.pi * x / 0.35) * np.cos(2 * np.pi * y / 0.35)
+    coarse, fine = np.linspace(0.1, 0.9, 4), np.linspace(0.13, 0.87, 6)
+    offsets = (0., 0.15)[:surfaces]
+    sp = [[x, y, surface(x, y) + dz] for dz in offsets for x in coarse for y in coarse]
+    contacts = [[x, y, surface(x, y) + dz] for dz in offsets for x in fine for y in fine]
+    first = int(fault)
+    ids = [first + i for i in range(surfaces) for _ in range(36)]
+    if gap is not None:
+        x, y, z = contacts[7]
+        contacts.append([x, y, z + gap])
+        ids.append(first + 1)
+    fault_sp = [[0.5, 0.2, 0.2], [0.5, 0.8, 0.2], [0.5, 0.2, 0.8], [0.5, 0.8, 0.8]]
+    micro = MicroPoints(np.array(contacts), np.repeat(np.linalg.inv(np.eye(3) * radius)[None], len(contacts), axis=0),
+                        np.zeros(len(contacts)), np.array(ids))
+    ii = InterpolationInput(SurfacePoints(np.array((fault_sp if fault else []) + sp)),
+                            Orientations(np.array([[0.5, 0.5, 0.5]] * (1 + first)),
+                                         np.array([[1., 0., 0.]] * first + [[0., 0., 1.]])),
+                            EngineGrid.from_regular_grid(RegularGrid(orthogonal_extent=[0, 1, 0, 1, 0, 1],
+                                                                     regular_grid_shape=[4, 4, 4])),
+                            micro_points=micro)
+    options = InterpolationOptions.from_args(range=3., c_o=1., uni_degree=1, mesh_extraction=False)
+    options.micro_options.enabled = True
+    options.micro_options.align_to_macro = False
+    options.micro_options.kernel_type = kernel
+    options.evaluation_options.number_octree_levels = 1
+    stacks = StacksStructure(np.array([4] * first + [16 * surfaces]), np.array([1] * (1 + first)),
+                             np.array([1] * first + [surfaces]),
+                             [StackRelationType.FAULT] * first + [StackRelationType.BASEMENT],
+                             faults_relations=np.array([[False, True], [False, False]]) if fault else None,
+                             faults_input_data=[None, None] if fault else None)
+    descriptor = InputDataDescriptor(TensorsStructure(np.array([4] * first + [16] * surfaces)), stacks)
+    return ii, options, descriptor
+
+
 def _micro_fit_warnings(*model):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -941,11 +982,50 @@ def test_aligned_flat_supports_on_a_fold_warn():
     original = micro_correction.micro_fit_health
     try:
         micro_correction.micro_fit_health = lambda *args: health.append(original(*args)) or health[-1]
-        assert _micro_fit_warnings(*_folded_micro_model(flat=0.1, radius=0.3)) == ["micro_fit_invalid", "micro_fit_spiky"]
+        # Invalid, but not spiky: the largest weight is about 100 times the spread at the data.
+        assert _micro_fit_warnings(*_folded_micro_model(flat=0.1, radius=0.3)) == ["micro_fit_invalid"]
         assert health[-1]["negative_eigenvalues"] > 0 and health[-1]["min_real_eigenvalue"] < -0.01
+        assert 10 < health[-1]["spread_ratio"] < 1e3
         ii, options, descriptor = _folded_micro_model(flat=0.1, radius=0.3)
         options.micro_options.align_to_macro = False  # one metric for every centre: symmetric and valid
         assert "micro_fit_invalid" not in _micro_fit_warnings(ii, options, descriptor)
+    finally:
+        micro_correction.micro_fit_health = original
+        BackendTensor._change_backend(AvailableBackends.numpy)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("fault", [False, True])
+def test_near_contacts_of_two_surfaces_warn_spiky(dtype, fault):
+    """Contacts of two surfaces 1e-4 apart: a valid design whose weights blow up (the case micro_fit_invalid misses)."""
+    from gempy_engine.modules.evaluator import micro_correction
+    BackendTensor._change_backend(AvailableBackends.numpy, dtype=dtype)
+    health = []
+    original = micro_correction.micro_fit_health
+    try:
+        micro_correction.micro_fit_health = lambda *args: health.append(original(*args)) or health[-1]
+        assert _micro_fit_warnings(*_layered_micro_model(fault=fault)) == []
+        assert health[-1]["spread_ratio"] < 10
+        assert _micro_fit_warnings(*_layered_micro_model(gap=1e-4, fault=fault)) == ["micro_fit_spiky"]
+        assert not health[-1]["invalid"] and health[-1]["spread_ratio"] > 1e5
+    finally:
+        micro_correction.micro_fit_health = original
+        BackendTensor._change_backend(AvailableBackends.numpy)
+
+
+@pytest.mark.parametrize("fault", [False, True])
+def test_one_surface_stacks_do_not_warn_on_noise(fault):
+    """One plane the coarse field already fits: the residuals are noise, and a smooth wide kernel amplifies them."""
+    from gempy_engine.modules.evaluator import micro_correction
+    BackendTensor._change_backend(AvailableBackends.numpy, dtype="float64")
+    health = []
+    original = micro_correction.micro_fit_health
+    try:
+        micro_correction.micro_fit_health = lambda *args: health.append(original(*args)) or health[-1]
+        model = _layered_micro_model(fault=fault, surfaces=1, amplitude=0., kernel="matern_5_2", radius=1.2)
+        assert _micro_fit_warnings(*model) == []
+        assert health[-1]["field_spread"] < 1e-8 and health[-1]["spread_ratio"] < 1e3
+        assert _micro_fit_warnings(*_layered_micro_model(fault=fault, surfaces=1)) == []  # a fold: real residuals
     finally:
         micro_correction.micro_fit_health = original
         BackendTensor._change_backend(AvailableBackends.numpy)
@@ -958,10 +1038,17 @@ def test_micro_fit_health_rules():
     assert not valid["invalid"] and not valid["spiky"] and valid["min_real_eigenvalue"] is None  # Cholesky sufficed
     invalid = micro_fit_health(np.array([[1., 2.], [0., -0.5]]), np.ones(2), np.array([0., 1.]), eps)
     assert invalid["invalid"] and invalid["negative_eigenvalues"] == 1 and invalid["min_real_eigenvalue"] == -0.5
-    spiky = micro_fit_health(np.eye(2), np.array([30., -30.]), np.array([0., 1.]), eps)
-    assert spiky["spiky"] and spiky["spread_ratio"] == 60. and "condition_number" in spiky
-    flat = micro_fit_health(np.eye(2), np.array([30., -30.]), np.array([1., 1.]), eps)
-    assert flat["spread_ratio"] is None and not flat["spiky"]  # no spread at the data: no ratio
+    # The largest weight over the spread at the data, not their sum.
+    spiky = micro_fit_health(np.eye(2), np.array([2e4, -1.]), np.array([0., 1.]), eps)
+    assert spiky["spiky"] and spiky["spread_ratio"] == 2e4 and "condition_number" in spiky
+    many = micro_fit_health(np.eye(2), np.full(1000, 20.), np.array([0., 1.]), eps)
+    assert not many["spiky"] and many["spread_ratio"] == 20. and many["weights_l1"] == 2e4
+    # A spread at noise level (a one-surface stack the coarse field fits) is raised to sqrt(eps) max(1, |data|).
+    noise = micro_fit_health(np.eye(2), np.array([1e-6, -1e-6]), np.array([0., 1e-12]), eps)
+    assert not noise["spiky"] and noise["spread_ratio"] == pytest.approx(1e-6 / np.sqrt(eps))
+    flat = micro_fit_health(np.eye(2), np.zeros(2), np.array([1., 1.]), eps)
+    assert flat["spread_ratio"] == 0. and not flat["spiky"]
+    assert micro_fit_health(np.eye(2), np.zeros(2), np.zeros(0), eps)["spread_ratio"] is None  # no data: no ratio
     big = MICRO_EIGENVALUE_LIMIT + 1
     unchecked = micro_fit_health(-np.eye(big), np.zeros(big), np.array([0., 1.]), eps)
     assert not unchecked["eigenvalues_checked"] and not unchecked["invalid"]

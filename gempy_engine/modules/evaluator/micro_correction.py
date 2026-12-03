@@ -56,7 +56,9 @@ def micro_evaluation_options(options, interpolation_input):
 
 
 # Fit checks (conditioning study, experiment V7). The same rules live in gempy_native/micro.py.
-MICRO_SPIKY_RATIO = 50.         # sum |w| / coarse field spread at the data; above this the fit may spike
+# micro_fit_spiky: max |w| over the coarse field's spread at the data. Calibrated in task 12B on the V7 cases:
+# judged-good fits reach 5e3, the broken Weisweiler fine fit without its shared locations 1.6e4 to 3.1e4.
+MICRO_SPIKY_RATIO = 1e4
 MICRO_EIGENVALUE_LIMIT = 2000   # centres; above this the eigenvalues are not computed (O(n^3), ~1 s at 2000)
 _ROUNDING_FACTOR = 10.          # negative real parts within 10 eps ||K||_F are rounding, not an invalid design
 
@@ -71,13 +73,18 @@ def micro_fit_health(design, weights, data_values, eps):
     ``invalid``: the design has eigenvalues with negative real part beyond rounding. Every real part is at least
     the smallest eigenvalue of the symmetric part, so a Cholesky of (K + K^T)/2 + tol I that succeeds proves the
     design valid; only when it fails are the eigenvalues computed. Above MICRO_EIGENVALUE_LIMIT centres neither runs.
-    ``spiky``: sum |w| over the coarse field's spread at the data points exceeds MICRO_SPIKY_RATIO. The study
-    measured the spread over the grid, which is larger, so this ratio errs towards warning.
+    ``spiky``: the largest |w| over the coarse field's spread (max - min) at the data points exceeds
+    MICRO_SPIKY_RATIO. A spread below sqrt(eps) max(1, max |data|) is noise (a one-surface stack the coarse field
+    already fits) and is raised to that floor, so noise in the residuals does not warn. On a one-surface
+    stack the spread is that of the residuals, so the ratio is the fit's amplification of them. Faults in the stack
+    widen the spread and lower the ratio. ``weights_l1`` stays in the result as information.
     """
     n = len(design)
     tolerance = _ROUNDING_FACTOR * eps * float(np.linalg.norm(design))
     health = dict(centers=n, eigenvalues_checked=True, negative_eigenvalues=0, min_real_eigenvalue=None,
-                  weights_l1=float(np.abs(weights).sum()), field_spread=float(np.ptp(data_values)) if len(data_values) else 0.,
+                  weights_l1=float(np.abs(weights).sum()),
+                  weights_max=float(np.abs(weights).max()) if len(weights) else 0.,
+                  field_spread=float(np.ptp(data_values)) if len(data_values) else 0.,
                   spread_ratio=None, invalid=False, spiky=False)
     if n > MICRO_EIGENVALUE_LIMIT:
         health["eigenvalues_checked"] = False  # skipped outright: no O(n^3) work and no n x n temporaries
@@ -88,8 +95,11 @@ def micro_fit_health(design, weights, data_values, eps):
             real = np.linalg.eigvals(design).real
             health.update(negative_eigenvalues=int((real < -tolerance).sum()), min_real_eigenvalue=float(real.min()))
             health["invalid"] = health["negative_eigenvalues"] > 0
-    if np.isfinite(health["field_spread"]) and health["field_spread"] > 0:
-        health["spread_ratio"] = health["weights_l1"] / health["field_spread"]
+    spread = 0.
+    if len(data_values):  # the spread at the data, or the noise floor if it is below that
+        spread = max(health["field_spread"], np.sqrt(eps) * max(1., float(np.abs(data_values).max())))
+    if np.isfinite(spread) and spread > 0:
+        health["spread_ratio"] = health["weights_max"] / spread
         health["spiky"] = health["spread_ratio"] > MICRO_SPIKY_RATIO
     if (health["invalid"] or health["spiky"]) and n <= MICRO_EIGENVALUE_LIMIT:
         health["condition_number"] = float(np.linalg.cond(design))  # information only, and only when warning
@@ -111,9 +121,10 @@ def warn_micro_fit_health(health, stack_index=None):
                       f"the fine system invalid; use round supports, a smaller radius or align_to_macro=False"
                       f"{condition}.", RuntimeWarning, stacklevel=3)
     if health["spiky"]:
-        warnings.warn(f"micro_fit_spiky: the micro-point weights{where} sum to {health['spread_ratio']:.3g} times the "
-                      f"coarse field's spread at the data ({health['centers']} centres); the correction may spike "
-                      f"between the points{condition}.", RuntimeWarning, stacklevel=3)
+        warnings.warn(f"micro_fit_spiky: the largest micro-point weight{where} is {health['spread_ratio']:.3g} times "
+                      f"the coarse field's spread at the data ({health['centers']} centres); the correction may spike "
+                      f"between the points. Look for points very close together (above all of different surfaces), "
+                      f"or use a smaller radius{condition}.", RuntimeWarning, stacklevel=3)
 
 
 def fit_micro_correction(interpolation_input, macro_values, options, surface_sizes, macro_gradients=None):
