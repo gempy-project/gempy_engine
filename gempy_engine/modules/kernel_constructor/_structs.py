@@ -241,6 +241,7 @@ class KernelInput:
 
     ref_fault: Optional[FaultDrift]
     rest_fault: Optional[FaultDrift]
+    undetermined_faults: Optional[tensor_types] = None  # * 1 for faults without constraints on their offset, 0 otherwise
 
     def upgrade_tensors(self):
         return KernelInput(
@@ -254,6 +255,7 @@ class KernelInput:
             drift_matrix_selector=self.drift_matrix_selector.upgrade_tensors(),
             ref_fault=self.ref_fault.upgrade_tensors() if self.ref_fault is not None else None,
             rest_fault=self.rest_fault.upgrade_tensors() if self.rest_fault is not None else None,
+            undetermined_faults=self.undetermined_faults,
         )
 
     def __repr__(self):

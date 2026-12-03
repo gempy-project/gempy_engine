@@ -6,6 +6,7 @@ from enum import Enum, auto
 from gempy_engine.config import AvailableBackends
 from gempy_engine.core.backend_tensor import BackendTensor
 from gempy_engine.core.data.continue_epoch import ContinueEpoch
+from gempy_engine.core.data.kernel_classes.faults import FaultsData
 from gempy_engine.core.data.options import KernelOptions, NuggetImplementation
 from gempy_engine.modules.kernel_constructor import kernel_constructor_interface as kernel_constructor
 from gempy_engine.modules.kernel_constructor._kernels_assembler import create_cov_kernel
@@ -274,6 +275,7 @@ def _solve_system(
         else None
     )
     _record_condition_numbers(kernel_options, system, execution_mode)
+    weights = _end_at_undetermined_faults(weights, interp_input.fault_internal, kernel_options)
     return InterpolationSolveResult(
         route=route,
         execution_mode=execution_mode,
@@ -283,6 +285,20 @@ def _solve_system(
         normalized_residual=residual,
         used_fallback=used_fallback,
     )
+
+
+def _end_at_undetermined_faults(weights, faults: FaultsData, kernel_options: KernelOptions):
+    """Let an interpolated fault end at the faults that the data leave without offset.
+
+    Their weight is zero, so the interpolated fault would cut through them. An offset beyond its scalar field puts
+    everything behind them on one side of it. Layers keep the zero weight and continue.
+    """
+    if not faults.n_faults or not faults.ends_at_undetermined:
+        return weights
+    offset = 100 * kernel_options.range  # The field changes by about one per unit length
+    offsets = BackendTensor.t.ones(faults.n_faults, dtype=weights.dtype) * faults.undetermined * offset
+    others = BackendTensor.t.zeros(weights.shape[0] - faults.n_faults, dtype=weights.dtype)
+    return weights + BackendTensor.tfnp.concatenate((others, offsets)).reshape((-1,) + (1,) * (weights.ndim - 1))
 
 
 def _record_condition_numbers(

@@ -58,10 +58,9 @@ def _drop_one_sided_relations(all_stack_values_block, interpolation_input_i, sta
                               unit_values):
     """Clear the relations of faults that leave all of the active stack's surface points on one side.
 
-    Their fault-drift column holds only the 1e-8 fill: it ends the layers at the
-    fault through a drift weight of about 1/1e-8, which depends on c_o and fails in
-    float32. Without the relation the stack continues across the fault, exactly as
-    with the relation removed by hand. Only layer stacks are checked: a fault stack
+    Their fault-drift column is empty: the data do not constrain an offset. Without
+    the relation the stack continues across the fault, exactly as with the relation
+    removed by hand. Only layer stacks are checked: a fault stack
     keeps the relations of the faults it ends at. Each stack is checked once per computation
     (``fault_side_checks``, set up by ``compute_model``; None disables the check) on
     its macro surface points: micro points never enter the fault-drift column. The
@@ -109,6 +108,7 @@ def _grab_stack_fault_data(_all_stack_values_block, _interpolation_input_i, _sta
     fault_data.fault_values_everywhere = _all_stack_values_block[_stack_structure.active_faults_relations]
     fv_on_all_sp = fault_data.fault_values_everywhere[:, grid_size:_interpolation_input_i.macro_reference_size]
     fault_data.fault_values_on_sp = fv_on_all_sp[:, _interpolation_input_i.slice_feature]
+    fault_data.ends_at_undetermined = _interpolation_input_i.stack_relation is StackRelationType.FAULT
     return fault_data
 
 def _options_with_finite_fault_gradients(
