@@ -41,9 +41,9 @@ def cov_vectors_preparation(interp_input: SolverInput, kernel_options: KernelOpt
         n_drift_eq=matrices_sizes.uni_drift_size)
 
     if matrices_sizes.faults_size > 0:
-        fault_vector_ref, fault_vector_rest = _assembly_fault_tensors(options, faults_val, matrices_sizes.ori_size)
+        fault_vector_ref, fault_vector_rest, undetermined_faults = _assembly_fault_tensors(options, faults_val, matrices_sizes.ori_size)
     else:
-        fault_vector_ref, fault_vector_rest = None, None
+        fault_vector_ref, fault_vector_rest, undetermined_faults = None, None, None
 
     return KernelInput(
         ori_sp_matrices=orientations_sp_matrices,
@@ -61,7 +61,8 @@ def cov_vectors_preparation(interp_input: SolverInput, kernel_options: KernelOpt
         drift_matrix_selector=drift_selection,
         # Faults
         ref_fault=fault_vector_ref,
-        rest_fault=fault_vector_rest
+        rest_fault=fault_vector_rest,
+        undetermined_faults=undetermined_faults
     )
 
 
@@ -233,9 +234,18 @@ def _assembly_fault_grid_tensors(fault_values_on_grid, options: KernelOptions, f
     return fault_drift
 
 
-def _assembly_fault_tensors(options, faults_val: FaultsData, ori_size: int) -> Tuple[FaultDrift, FaultDrift]:
+def _assembly_fault_tensors(options, faults_val: FaultsData, ori_size: int) -> Tuple[FaultDrift, FaultDrift, np.ndarray]:
     fault_vector_ref, fault_vector_rest = _assembly_fault_internals(faults_val, options, ori_size)
-    return FaultDrift(fault_vector_ref, fault_vector_ref), FaultDrift(fault_vector_rest, fault_vector_rest)
+
+    # Remove round-off, so that the drift of an undetermined fault (ref - rest) is exactly zero
+    undetermined = faults_val.undetermined
+    fault_vector_rest = BackendTensor.t.where(undetermined[None, :], fault_vector_ref, fault_vector_rest)
+
+    return (
+        FaultDrift(fault_vector_ref, fault_vector_ref),
+        FaultDrift(fault_vector_rest, fault_vector_rest),
+        BackendTensor.t.ones(faults_val.n_faults, dtype=BackendTensor.dtype_obj) * undetermined
+    )
 
 
 def _assembly_fault_internals(faults_val, options, ori_size):

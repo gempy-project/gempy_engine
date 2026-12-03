@@ -327,7 +327,18 @@ def _get_faults_terms(
     
     selector = (selector_components.sel_ui * (selector_components.sel_vj + 1)).sum(axis=-1)
 
-    fault_matrix = selector * (fault_ref - fault_rest + 0.00000001) * 1
+    # An undetermined fault has an empty drift column. It gets a pivot, which keeps the matrix regular and its weight
+    # zero, and no epsilon: the solver would balance an epsilon with a huge weight, and their product shifts every
+    # surface off its points. The pivot has the sign of the fault regularization, so that they cannot cancel.
+    undetermined = _pad_surface_values(cov_size, ki.undetermined_faults, cov_size - fault_n)
+    if execution_mode is KernelExecutionMode.SYMBOLIC:
+        LazyTensor = _lazy_tensor_class()
+        is_determined = 1 - LazyTensor(undetermined[:, None, None]) - LazyTensor(undetermined[None, :, None])
+    else:
+        is_determined = 1 - undetermined[:, None] - undetermined[None, :]
+    pivots = _nugget_diagonal(cov_size, ki.undetermined_faults, cov_size - fault_n, execution_mode)
+
+    fault_matrix = selector * (fault_ref - fault_rest + 0.00000001 * is_determined) - pivots
     return fault_matrix
 
 

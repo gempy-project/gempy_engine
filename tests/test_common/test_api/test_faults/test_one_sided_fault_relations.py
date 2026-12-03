@@ -1,7 +1,6 @@
 """A fault that leaves all of a stack's surface points on one side does not act on that stack.
 
-Its fault-drift column would hold only the 1e-8 fill, which ends the layers at the
-fault through a drift weight of about 1/1e-8 (c_o dependent, unstable in float32).
+Its fault-drift column would be empty: the data do not constrain an offset.
 ``compute_model`` drops such relations, warns ``fault_one_sided: ...``, and gives
 exactly the model with the relation removed by hand.
 """
@@ -149,13 +148,16 @@ def test_surfaces_on_different_sides_keep_the_relation():
     """Each surface on one side, but the two surfaces on different sides: the stack's data lie on both sides.
 
     The rule drops only faults that leave all of the stack's data on one side, so this
-    relation stays, with its fault column all fill (rows are reference minus rest per surface).
+    relation stays. Its fault column is empty (rows are reference minus rest per surface), so
+    the layers continue across the fault without offset.
     """
     mixed = [(.1, .25, .4), (.75, .85, .95)]
     solutions, messages = _compute(_model(mixed))
     assert messages == []
     hand, _ = _compute(_model(mixed, relations=[[False, False], [False, False]]))
-    assert not np.array_equal(solutions.raw_arrays.lith_block, hand.raw_arrays.lith_block)
+    np.testing.assert_allclose(solutions.octrees_output[-1].outputs[1].exported_fields.scalar_field,
+                               hand.octrees_output[-1].outputs[1].exported_fields.scalar_field, atol=1e-8)
+    np.testing.assert_array_equal(solutions.raw_arrays.lith_block, hand.raw_arrays.lith_block)
 
 
 def test_micro_points_do_not_keep_the_relation():

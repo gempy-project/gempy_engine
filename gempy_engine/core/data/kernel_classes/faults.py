@@ -18,7 +18,10 @@ class FaultsData:
     # User given data:
     thickness: Optional[float] = None
     finite_fault: Optional[FiniteFault] = None
-    
+
+    # A fault ends at the older faults it has points on only one side of; layers continue without offset
+    ends_at_undetermined: bool = False
+
     def __hash__(self):
         i = hash(self.__repr__())
         return i
@@ -41,3 +44,10 @@ class FaultsData:
     @property
     def n_faults(self):
         return self.fault_values_on_sp.shape[0]
+
+    @property
+    def undetermined(self):
+        """Mask of the faults that separate no points of the same surface, so the data do not constrain their offset."""
+        # Fault values go from 0 to 1 across a fault. Smaller differences are round-off of the segmentation.
+        separated = abs(self.fault_values_ref - self.fault_values_rest) > 1e-6
+        return separated.sum(axis=1) == 0
