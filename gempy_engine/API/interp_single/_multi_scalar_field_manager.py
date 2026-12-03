@@ -134,7 +134,9 @@ def _interpolate_stack(root_data_descriptor: InputDataDescriptor, root_interpola
                 _all_stack_values_block=all_stack_values_block,
                 _interpolation_input_i=interpolation_input_i,
                 _stack_structure=stack_structure,
-                grid_size=interpolation_input_i.grid.len_all_grids
+                grid_size=interpolation_input_i.grid.len_all_grids,
+                drop_one_sided=True,
+                unit_values=root_interpolation_input.unit_values
             )
             interpolation_input_i.fault_values = fault_input
             solver_input: SolverInput = input_preprocess(tensor_struct_i, interpolation_input_i)
