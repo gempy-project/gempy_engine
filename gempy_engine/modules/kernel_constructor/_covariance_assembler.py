@@ -33,6 +33,7 @@ def get_covariance(
         dm,
         k_a,
         k_p_ref,
+        options.kernel_function.value.orientation_denominator,
         ki.nugget_grad,
         options.nugget_implementation,
         execution_mode,
@@ -70,11 +71,12 @@ def _get_cov_grad(
         dm,
         k_a,
         k_p_ref,
+        orientation_denominator,
         nugget,
         nugget_implementation: NuggetImplementation,
         execution_mode: KernelExecutionMode = KernelExecutionMode.DENSE,
 ):
-    cov_grad = dm.hu * dm.hv / (dm.r_ref_ref ** 2 + 1e-5) * (- k_p_ref + k_a) - k_p_ref * dm.perp_matrix  # C
+    cov_grad = dm.hu * dm.hv / orientation_denominator(dm.r_ref_ref) * (- k_p_ref + k_a) - k_p_ref * dm.perp_matrix  # C
     if nugget_implementation is NuggetImplementation.LEGACY:
         return _get_cov_grad_legacy(cov_grad, dm, nugget, execution_mode)
 
@@ -88,7 +90,11 @@ def _get_cov_grad(
 
 
 def _get_cov_grad_legacy(cov_grad, dm, nugget, execution_mode: KernelExecutionMode):
-    grad_nugget = nugget[0]
+    # Every gradient row gets its own orientation's nugget. ``nugget`` is the
+    # per-orientation nugget tiled over the dimensions (all G_x rows, then all
+    # G_y, ...), which is the order of the gradient rows in the covariance.
+    matrix_shape = dm.hu.shape[0]
+    grad_nugget = _pad_surface_values(matrix_shape, nugget, 0)
     if execution_mode is KernelExecutionMode.DENSE:
         eye = BackendTensor.t.eye(cov_grad.shape[0])
         nugget_selector = eye * dm.perp_matrix
@@ -96,13 +102,13 @@ def _get_cov_grad_legacy(cov_grad, dm, nugget, execution_mode: KernelExecutionMo
         cov_grad += nugget_matrix
         return cov_grad
 
-    matrix_shape = dm.hu.shape[0]
     LazyTensor = _lazy_tensor_class()
     diag_ = BackendTensor.arange(matrix_shape, dtype=BackendTensor.dtype_obj).reshape(-1, 1)
 
     diag_i = LazyTensor(diag_[:, None])
     diag_j = LazyTensor(diag_[None, :])
-    nugget_matrix = ((0.5 - (diag_i - diag_j) ** 2).step() * grad_nugget) * dm.perp_matrix
+    nugget_j = LazyTensor(grad_nugget[None, :, None])
+    nugget_matrix = ((0.5 - (diag_i - diag_j) ** 2).step() * nugget_j) * dm.perp_matrix
     cov_grad += nugget_matrix
     return cov_grad
 
