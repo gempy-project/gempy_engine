@@ -16,8 +16,31 @@ from gempy_engine.modules.faults.finite_faults import project_points_onto_surfac
 #: gempy_native uses the same rule (``gempy_native.stacks.FAULT_SIDE_TOLERANCE``).
 FAULT_SIDE_TOLERANCE = 1e-3
 
+#: The sigmoid slope ``FAULT_SIDE_TOLERANCE`` is defined at: the ``InterpolationOptions`` default.
+FAULT_SIDE_REFERENCE_SLOPE = 5_000_000
 
-def one_sided_fault_rows(fault_values_on_sp, jumps, tolerance: float = FAULT_SIDE_TOLERANCE) -> np.ndarray:
+
+def fault_side_tolerance(sigmoid_slope) -> float:
+    """``FAULT_SIDE_TOLERANCE`` for a fault block segmented with ``sigmoid_slope``.
+
+    The activator gives a point at scalar distance d from the fault the value
+    J sigmoid(m d / J) (slope m, jump J). The band is the scalar distance whose value is
+    ``FAULT_SIDE_TOLERANCE`` at the reference slope, so at slope m the tolerance is
+    1 / (1 + (1/t - 1)^(m / m_ref)). A softer block (lower m) narrows the band of the
+    fault surface towards the midpoint J/2, so points near the fault still count on
+    their side; at the reference slope and steeper it is ``FAULT_SIDE_TOLERANCE``.
+    A non-scalar slope uses its smallest value.
+    """
+    if hasattr(sigmoid_slope, "detach"):
+        sigmoid_slope = sigmoid_slope.detach().cpu().numpy()
+    slope = float(np.min(np.asarray(sigmoid_slope, dtype=np.float64)))
+    if not np.isfinite(slope) or slope <= 0:
+        return FAULT_SIDE_TOLERANCE
+    exponent = np.log1p(1 / FAULT_SIDE_TOLERANCE - 2) * slope / FAULT_SIDE_REFERENCE_SLOPE
+    return max(FAULT_SIDE_TOLERANCE, float(1 / (1 + np.exp(min(exponent, 700.)))))
+
+
+def one_sided_fault_rows(fault_values_on_sp, jumps, tolerance=FAULT_SIDE_TOLERANCE) -> np.ndarray:
     """Per fault row: whether no surface point lies on one of the fault's two sides.
 
     ``fault_values_on_sp`` (faults, points) are the stack's fault values, shifted so
@@ -26,10 +49,12 @@ def one_sided_fault_rows(fault_values_on_sp, jumps, tolerance: float = FAULT_SID
     fault surface (values between the two bands) are ignored, so they cannot keep or
     drop a relation, even when no reference point lies on the far side and the shift
     sits on the fault surface. A fault with no jump, or a stack whose points all lie
-    on the fault, is one-sided.
+    on the fault, is one-sided. ``tolerance`` is a scalar or one per fault
+    (``fault_side_tolerance`` of each fault's slope).
     """
     values = np.asarray(fault_values_on_sp, dtype=np.float64)
     jumps = np.asarray(jumps, dtype=np.float64).reshape(-1, 1)
+    tolerance = np.asarray(tolerance, dtype=np.float64).reshape(-1, 1)
     low = values <= tolerance*jumps
     high = values >= (1-tolerance)*jumps
     return (jumps[:, 0] <= 0) | ~(low.any(axis=1) & high.any(axis=1))
@@ -62,7 +87,7 @@ def _side_fault_jump(stack_structure, fault: int, unit_values) -> float | None:
 
 
 def _drop_one_sided_relations(all_stack_values_block, interpolation_input_i, stack_structure, grid_size: int,
-                              unit_values):
+                              unit_values, sigmoid_slope=FAULT_SIDE_REFERENCE_SLOPE):
     """Clear the relations of faults that leave all of the active stack's surface points on one side.
 
     Their fault-drift column holds only the 1e-8 fill: it ends the layers at the
@@ -93,7 +118,10 @@ def _drop_one_sided_relations(all_stack_values_block, interpolation_input_i, sta
     on_sp = rows[:, grid_size:interpolation_input_i.macro_reference_size][:, interpolation_input_i.slice_feature]
     if on_sp.shape[1] == 0:
         return
-    for fault, drop in zip(parents, one_sided_fault_rows(on_sp, [jumps[j] for j in parents])):
+    per_stack = stack_structure.interpolation_options_per_stack
+    tolerances = [fault_side_tolerance(per_stack[j].sigmoid_slope if per_stack is not None and per_stack[j] is not None
+                                       else sigmoid_slope) for j in parents]
+    for fault, drop in zip(parents, one_sided_fault_rows(on_sp, [jumps[j] for j in parents], tolerances)):
         if not drop:
             continue
         stack_structure.faults_relations[fault, stack] = False
@@ -103,15 +131,18 @@ def _drop_one_sided_relations(all_stack_values_block, interpolation_input_i, sta
 
 
 def _grab_stack_fault_data(_all_stack_values_block, _interpolation_input_i, _stack_structure, grid_size:int,
-                           drop_one_sided: bool = False, unit_values=None) -> FaultsData:
+                           drop_one_sided: bool = False, unit_values=None,
+                           sigmoid_slope=FAULT_SIDE_REFERENCE_SLOPE) -> FaultsData:
     """The active stack's fault values.
 
     ``drop_one_sided`` (solve paths, with the root input's ``unit_values``) first
-    clears the relations of faults that leave all of the stack's data on one side.
+    clears the relations of faults that leave all of the stack's data on one side;
+    ``sigmoid_slope`` is the slope the fault blocks were segmented with, unless a fault
+    stack has its own options.
     """
     if drop_one_sided:
         _drop_one_sided_relations(_all_stack_values_block, _interpolation_input_i, _stack_structure, grid_size,
-                                  unit_values)
+                                  unit_values, sigmoid_slope)
     fault_data = _interpolation_input_i.fault_values or FaultsData()
     fault_data.fault_values_everywhere = _all_stack_values_block[_stack_structure.active_faults_relations]
     fv_on_all_sp = fault_data.fault_values_everywhere[:, grid_size:_interpolation_input_i.macro_reference_size]

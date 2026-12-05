@@ -68,7 +68,8 @@ def process_chunk(state: InterpolationState, chunk: list[int]):
             _stack_structure=state.stack_structure,
             grid_size=interpolation_input_i.grid.len_all_grids,
             drop_one_sided=True,
-            unit_values=state.root_interpolation_input.unit_values
+            unit_values=state.root_interpolation_input.unit_values,
+            sigmoid_slope=state.options.sigmoid_slope
         )
         interpolation_input_i.fault_values = fault_input
 

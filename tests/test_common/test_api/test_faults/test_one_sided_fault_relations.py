@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 from gempy_engine import compute_model, prepare_field_evaluator
-from gempy_engine.API.interp_single._aux_faults_ops import FAULT_SIDE_TOLERANCE, one_sided_fault_rows
+from gempy_engine.API.interp_single._aux_faults_ops import (FAULT_SIDE_REFERENCE_SLOPE, FAULT_SIDE_TOLERANCE,
+                                                            fault_side_tolerance, one_sided_fault_rows)
 from gempy_engine.core.data import InterpolationOptions, Orientations, SurfacePoints, TensorsStructure
 from gempy_engine.core.data.engine_grid import EngineGrid
 from gempy_engine.core.data.finite_fault import FiniteFault
@@ -250,3 +251,41 @@ def test_relations_column_is_read_on_the_host():
     column = torch.tensor([True, False, True], device=device)
     np.testing.assert_array_equal(_host_bool(column), [True, False, True])
     np.testing.assert_array_equal(_host_bool(np.array([0, 1])), [False, True])
+
+
+NEAR = [(.55, .58, .62, .65), (.56, .64)]
+
+
+@pytest.mark.parametrize("slope", [10, 50, 500, 5000])
+def test_soft_fault_block_keeps_a_fault_that_cuts_the_data(slope):
+    """A soft block gives points near the fault fractional values; they still count on their side."""
+    inputs, options, descriptor = _model(NEAR)
+    options.sigmoid_slope = slope
+    _, messages = _compute((inputs, options, descriptor))
+    assert messages == []
+
+
+@pytest.mark.parametrize("slope", [10, 50, 500, 5000])
+def test_soft_fault_block_drops_a_one_sided_fault(slope):
+    inputs, options, descriptor = _model(ONE_SIDED)
+    options.sigmoid_slope = slope
+    _, messages = _compute((inputs, options, descriptor))
+    assert len(messages) == 1
+
+
+def test_fault_side_tolerance():
+    # The reference slope and steeper keep the saturated band.
+    assert fault_side_tolerance(FAULT_SIDE_REFERENCE_SLOPE) == FAULT_SIDE_TOLERANCE
+    assert fault_side_tolerance(10*FAULT_SIDE_REFERENCE_SLOPE) == FAULT_SIDE_TOLERANCE
+    # Same scalar distance as the reference band: J sigmoid(-ln(1/t - 1) m/m_ref).
+    m = FAULT_SIDE_REFERENCE_SLOPE/10
+    expected = 1/(1 + np.exp(np.log(1/FAULT_SIDE_TOLERANCE - 1)/10))
+    np.testing.assert_allclose(fault_side_tolerance(m), expected)
+    # Softer blocks narrow the band of the fault surface towards the midpoint.
+    assert .4999 < fault_side_tolerance(50) < .5
+    assert fault_side_tolerance(np.array([50., FAULT_SIDE_REFERENCE_SLOPE])) == fault_side_tolerance(50)
+    assert fault_side_tolerance(0) == FAULT_SIDE_TOLERANCE
+    # A per-fault tolerance broadcasts over the rows.
+    values = np.array([[0., .3, .7, .3], [0., .3, .7, .3]])  # the only far-side point is near the fault
+    np.testing.assert_array_equal(one_sided_fault_rows(values, [1., 1.], [FAULT_SIDE_TOLERANCE, .49]),
+                                  [True, False])
