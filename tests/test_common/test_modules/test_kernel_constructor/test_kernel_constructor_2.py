@@ -112,4 +112,7 @@ class TestCompareWithGempy_v2:
 
         weights_gempy_v2 = [6.402e+00, -1.266e+01, 2.255e-15, -2.784e-15, 1.236e+01, 2.829e+01, -6.702e+01, -6.076e+02,
                             1.637e+03, 1.053e+03, 2.499e+02, -2.266e+03]
-        np.testing.assert_allclose(np.asarray(weights), weights_gempy_v2, rtol=2)
+        # Weights [2] and [3] are zero up to rounding; float32 solves leave ~1e-5 there, so they need an absolute
+        # tolerance scaled to the weights.
+        np.testing.assert_allclose(np.asarray(weights), weights_gempy_v2, rtol=2,
+                                   atol=1e-6 * np.max(np.abs(weights_gempy_v2)))
