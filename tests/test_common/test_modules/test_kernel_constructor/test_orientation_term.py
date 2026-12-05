@@ -17,6 +17,7 @@ from gempy_engine.modules.kernel_constructor._covariance_assembler import _get_c
 from gempy_engine.modules.kernel_constructor._kernels_assembler import _compute_all_distance_matrices, _compute_all_kernel_terms
 from gempy_engine.modules.kernel_constructor._vectors_preparation import cov_vectors_preparation
 from gempy_engine.modules.kernel_constructor.kernel_constructor_interface import yield_covariance
+from tests.fixtures.simple_models import simple_model_2_factory
 
 SMOOTH_KERNELS = [AvailableKernelFunctions.exponential, AvailableKernelFunctions.matern_5_2]
 
@@ -86,8 +87,10 @@ def test_orientation_term_is_finite_at_zero_distance(float64_numpy, kernel):
     np.testing.assert_allclose(term[-2:], limit, rtol=2e-2)
 
 
-def test_cubic_orientation_term_is_bit_identical_to_the_old_formula(float64_numpy, simple_model_2):
-    surface_points, orientations, options, descriptor = simple_model_2
+def test_cubic_orientation_term_is_bit_identical_to_the_old_formula(float64_numpy):
+    # Built here, after the switch to NumPy: the session fixture simple_model_2 holds torch tensors when the suite
+    # runs on the PyTorch backend.
+    surface_points, orientations, options, descriptor = simple_model_2_factory()
     kernel_options = options.kernel_options
     assert kernel_options.kernel_function is AvailableKernelFunctions.cubic
     cubic = kernel_options.kernel_function.value
