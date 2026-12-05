@@ -228,3 +228,25 @@ def test_one_sided_fault_rows():
     np.testing.assert_array_equal(one_sided_fault_rows(np.zeros((1, 3)), [0.]), [True])
     # The bands scale with the jump.
     np.testing.assert_array_equal(one_sided_fault_rows(np.array([[0., 2.]]), [2.]), [False])
+
+
+def test_private_relations_do_not_share_a_torch_matrix():
+    """The drop works on a clone: copy.copy of a torch tensor would share the caller's storage."""
+    torch = pytest.importorskip("torch")
+    from gempy_engine.API.model.model_api import _private_fault_relations
+    _, _, descriptor = _model(ONE_SIDED)
+    caller = torch.tensor(RELATIONS, dtype=torch.bool)
+    descriptor.stack_structure.faults_relations = caller
+    private = _private_fault_relations(descriptor)
+    private.stack_structure.faults_relations[0, 1] = False
+    assert bool(caller[0, 1])
+
+
+def test_relations_column_is_read_on_the_host():
+    """A torch relations column (on any device) is read without np.asarray on the tensor."""
+    torch = pytest.importorskip("torch")
+    from gempy_engine.API.interp_single._aux_faults_ops import _host_bool
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    column = torch.tensor([True, False, True], device=device)
+    np.testing.assert_array_equal(_host_bool(column), [True, False, True])
+    np.testing.assert_array_equal(_host_bool(np.array([0, 1])), [False, True])

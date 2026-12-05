@@ -35,6 +35,13 @@ def one_sided_fault_rows(fault_values_on_sp, jumps, tolerance: float = FAULT_SID
     return (jumps[:, 0] <= 0) | ~(low.any(axis=1) & high.any(axis=1))
 
 
+def _host_bool(values) -> np.ndarray:
+    """A host NumPy bool copy of ``values``, which may be a (CUDA) torch tensor whatever the active backend."""
+    if hasattr(values, "detach"):
+        values = values.detach().cpu().numpy()
+    return np.asarray(values, dtype=bool)
+
+
 def _side_fault_jump(stack_structure, fault: int, unit_values) -> float | None:
     """Step of a plain single-surface fault's block (its two unit values), or None when the rule does not apply.
 
@@ -77,7 +84,7 @@ def _drop_one_sided_relations(all_stack_values_block, interpolation_input_i, sta
         # A fault that ends at an older fault has all its data on one side by construction; that relation is the
         # abutment (meshing crops the younger fault with it), so fault stacks keep their relations.
         return
-    parents = [int(j) for j in np.flatnonzero(np.asarray(stack_structure.faults_relations[:, stack], dtype=bool))]
+    parents = [int(j) for j in np.flatnonzero(_host_bool(stack_structure.faults_relations[:, stack]))]
     jumps = {j: _side_fault_jump(stack_structure, j, unit_values) for j in parents}
     parents = [j for j in parents if jumps[j] is not None]
     if not parents:

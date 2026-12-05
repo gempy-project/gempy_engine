@@ -306,8 +306,10 @@ def _private_fault_relations(data_descriptor: InputDataDescriptor) -> InputDataD
     if not isinstance(getattr(data_descriptor, "stack_structure", None), StacksStructure):
         return data_descriptor
     stacks = copy.copy(data_descriptor.stack_structure)
-    if stacks.faults_relations is not None:
-        stacks.faults_relations = copy.copy(stacks.faults_relations)
+    relations = stacks.faults_relations
+    if relations is not None:
+        # copy.copy of a torch tensor shares its storage; clone it so the drop does not reach the caller's matrix.
+        stacks.faults_relations = relations.clone() if hasattr(relations, "clone") else copy.copy(relations)
     stacks.fault_side_checks = set()
     return replace(data_descriptor, stack_structure=stacks)
 
