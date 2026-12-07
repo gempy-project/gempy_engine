@@ -6,7 +6,8 @@ Optionally each fault's drift is fixed to one side per point (``fault_sides``),
 so a fault block's field stays smooth up to and across its faults.
 """
 
-from dataclasses import dataclass, field
+import copy
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -57,6 +58,20 @@ class FieldEvaluator:
         return self(points, stacks=self.fault_stacks) - levels[:, None]
 
 
+def _solved_fault_relations(solutions: Solutions, data_descriptor: InputDataDescriptor) -> InputDataDescriptor:
+    """``data_descriptor`` with the fault relations the solve used (``Solutions.faults_relations``).
+
+    ``compute_model`` drops the relations of faults that leave all of a stack's data
+    on one side; the caller's descriptor still holds them.
+    """
+    solved = getattr(solutions, "faults_relations", None)
+    if solved is None or data_descriptor.stack_structure.faults_relations is None:
+        return data_descriptor
+    stacks = copy.copy(data_descriptor.stack_structure)
+    stacks.faults_relations = solved
+    return replace(data_descriptor, stack_structure=stacks)
+
+
 def prepare_field_evaluator(solutions: Solutions, interpolation_input: InterpolationInput,
                             data_descriptor: InputDataDescriptor, options: InterpolationOptions) -> FieldEvaluator:
     """Freeze ``solutions``' production weights once for repeated evaluation.
@@ -66,6 +81,7 @@ def prepare_field_evaluator(solutions: Solutions, interpolation_input: Interpola
     be independent (finite faults included); micro corrections and external interpolation
     functions are not supported.
     """
+    data_descriptor = _solved_fault_relations(solutions, data_descriptor)
     stacks = data_descriptor.stack_structure
     faults = [i for i, relation in enumerate(stacks.masking_descriptor) if relation is StackRelationType.FAULT]
     if fault_matrix(stacks)[np.ix_(faults, faults)].any():

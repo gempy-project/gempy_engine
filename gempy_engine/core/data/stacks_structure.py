@@ -42,6 +42,9 @@ class StacksStructure:
     _number_of_surfaces_per_stack_vector    : np.ndarray = field(default_factory=lambda: np.ones(1))
 
     stack_number: int = -1
+    #: Stacks whose fault relations were already checked for faults that leave all their data on one side. None
+    #: (the default) disables the check; ``compute_model`` sets a fresh set on its private copy.
+    fault_side_checks: Optional[set] = None
 
     def __post_init__(self):
         # Zero-count entries are allowed (e.g. null-space stacks with external functions)

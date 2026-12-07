@@ -19,6 +19,7 @@ from ...core.data.interpolation_input import InterpolationInput
 from ...core.data.octree_level import OctreeLevel
 from ...core.data.solutions import Solutions
 from ...core.data.stack_relation_type import StackRelationType
+from ...core.data.stacks_structure import StacksStructure
 from ...core.utils import gempy_profiler_decorator
 from ...core.exceptions import GemPyEngineInputError
 from ...core.data.options.temp_interpolation_values import TempInterpolationValues
@@ -32,6 +33,7 @@ from ...modules.weights_cache.weights_cache_interface import WeightCache
 def compute_model(interpolation_input: InterpolationInput, options: InterpolationOptions,
                   data_descriptor: InputDataDescriptor, *, geophysics_input: Optional[GeophysicsInput] = None,
                   on_octree_level: Optional[OctreeLevelCallback] = None) -> Solutions:
+    data_descriptor = _private_fault_relations(data_descriptor)
     if options.mesh_extraction and resolve_dual_contouring_overlap(
             options.evaluation_options.mesh_extraction_overlap, dc_dispatch.DUAL_CONTOURING_VERTEX_OVERLAP
     ) in (DualContouringOverlap.joint, DualContouringOverlap.joint_contacts):
@@ -85,6 +87,8 @@ def compute_model(interpolation_input: InterpolationInput, options: Interpolatio
             fw_magnetics=magnetics,
             block_solution_type=options.block_solutions_type
         )
+        stacks = getattr(data_descriptor, "stack_structure", None)
+        solutions.faults_relations = getattr(stacks, "faults_relations", None)
 
         if options.debug:
             solutions.debug_input_data["stack_interpolation_input"] = interpolation_input
@@ -290,6 +294,24 @@ def _validate_nugget(nugget, expected_size: int, name: str, allow_negative: bool
         raise GemPyEngineInputError(f"Validation Error: {name} nugget values must be finite.", reason="invalid_nugget", context={"kind": name})
     if not allow_negative and (values < 0).any():
         raise GemPyEngineInputError(f"Validation Error: {name} nugget values must be non-negative.", reason="invalid_nugget", context={"kind": name})
+
+
+def _private_fault_relations(data_descriptor: InputDataDescriptor) -> InputDataDescriptor:
+    """A descriptor whose fault relations this computation may change.
+
+    The solve drops the relations of faults that leave all of a stack's data on one
+    side (``_aux_faults_ops._drop_one_sided_relations``); the caller's matrix stays as
+    it was.
+    """
+    if not isinstance(getattr(data_descriptor, "stack_structure", None), StacksStructure):
+        return data_descriptor
+    stacks = copy.copy(data_descriptor.stack_structure)
+    relations = stacks.faults_relations
+    if relations is not None:
+        # copy.copy of a torch tensor shares its storage; clone it so the drop does not reach the caller's matrix.
+        stacks.faults_relations = relations.clone() if hasattr(relations, "clone") else copy.copy(relations)
+    stacks.fault_side_checks = set()
+    return replace(data_descriptor, stack_structure=stacks)
 
 
 def _isolate_fault_buffers(interpolation_input: InterpolationInput, data_descriptor: InputDataDescriptor):
