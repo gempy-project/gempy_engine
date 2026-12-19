@@ -106,6 +106,35 @@ def test_initial_guess_is_transformed_to_solver_coordinates():
     )
 
 
+def test_numpy_initial_guess_is_accepted_by_any_backend():
+    # Solutions store weights as NumPy, so a recompute warm-starts from NumPy arrays
+    # even when the solver runs on PyTorch.
+    covariance, b_vector = _nearly_singular_fault_system()
+    transform = stabilize_fault_drift_system(covariance, b_vector, n_faults=1, relative_regularization=0.0)
+    physical_guess = np.array([1.0, 2.0, 3.0])
+
+    scaled_guess = transform.scale_initial_guess(physical_guess)
+
+    np.testing.assert_allclose(BackendTensor.t.to_numpy(transform.restore_weights(scaled_guess)), physical_guess)
+
+
+@pytest.mark.parametrize("equilibration", ["none", "ruiz"])
+def test_recompute_warm_starts_from_numpy_weights(one_fault_model, equilibration):
+    interpolation_input, structure, options = deepcopy(one_fault_model)
+    options.evaluation_options.number_octree_levels = 1
+    options.evaluation_options.mesh_extraction = False
+    options.kernel_options.symmetric_equilibration_method = equilibration
+    expected = compute_model(interpolation_input, options, structure)
+    # gempy hands the previous solution's weights back as NumPy arrays.
+    interpolation_input.weights = [np.asarray(BackendTensor.t.to_numpy(output.weights))
+                                   for output in expected.root_output.outputs]
+    actual = compute_model(interpolation_input, options, structure)
+    for before, after in zip(expected.root_output.outputs, actual.root_output.outputs):
+        np.testing.assert_allclose(BackendTensor.t.to_numpy(after.exported_fields.scalar_field),
+                                   BackendTensor.t.to_numpy(before.exported_fields.scalar_field),
+                                   rtol=1e-6, atol=1e-6)
+
+
 @pytest.mark.parametrize("equilibration", ["none", "ruiz"])
 def test_changed_model_discards_incompatible_warm_start(one_fault_model, equilibration):
     interpolation_input, structure, options = deepcopy(one_fault_model)
