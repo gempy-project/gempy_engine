@@ -295,20 +295,23 @@ class BackendTensor:
             tensor[diagonal_indices, diagonal_indices] = value
             return tensor
 
-        def _zeros(shape, dtype=None, device=None):
+        # These replace zeros/ones/eye on the torch module itself, so other libraries in the
+        # same process call them too: accept torch's full signature and honour an explicit
+        # device, falling back to the engine's device only when none is given.
+        def _zeros(*size, dtype=None, device=None, **kwargs):
             if isinstance(dtype, str):
                 dtype = getattr(torch, dtype)
-            return _true_torch_zeros(shape, dtype=dtype, device=cls.device)
+            return _true_torch_zeros(*size, dtype=dtype, device=cls.device if device is None else device, **kwargs)
 
-        def _ones(shape, dtype=None, device=None):
+        def _ones(*size, dtype=None, device=None, **kwargs):
             if isinstance(dtype, str):
                 dtype = getattr(torch, dtype)
-            return _true_torch_ones(shape, dtype=dtype, device=cls.device)
+            return _true_torch_ones(*size, dtype=dtype, device=cls.device if device is None else device, **kwargs)
 
-        def _eye(n, dtype=None, device=None):
+        def _eye(*size, dtype=None, device=None, **kwargs):
             if isinstance(dtype, str):
                 dtype = getattr(torch, dtype)
-            return _true_torch_eye(n, dtype=dtype, device=cls.device)
+            return _true_torch_eye(*size, dtype=dtype, device=cls.device if device is None else device, **kwargs)
 
         import torch
 
