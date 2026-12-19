@@ -61,15 +61,13 @@ class BackendTensor:
 
     @classmethod
     def change_backend_gempy(cls, engine_backend: AvailableBackends, use_gpu: bool = False,
-                             dtype: Optional[str] = None, grads: bool = False):
-        cls._change_backend(engine_backend, use_pykeops=PYKEOPS, use_gpu=use_gpu, dtype=dtype,
-                            grads=grads)
+                             dtype: Optional[str] = None, grads: bool = False,
+                             use_pykeops: Optional[bool] = None):
+        """Switch backend for a gempy call. ``use_pykeops=None`` keeps the DEFAULT_PYKEOPS
+        environment default; True or False chooses KeOps for this call (and until the next switch)."""
+        cls._change_backend(engine_backend, use_pykeops=PYKEOPS if use_pykeops is None else use_pykeops,
+                            use_gpu=use_gpu, dtype=dtype, grads=grads)
         
-    @classmethod
-    def change_backend_gempy(cls, engine_backend: AvailableBackends, use_gpu: bool = False,
-                             dtype: Optional[str] = None, grads: bool = False):
-        cls._change_backend(engine_backend, use_pykeops=PYKEOPS, use_gpu=use_gpu, dtype=dtype,
-                            grads=grads)
 
     @classmethod
     def _change_backend(cls, engine_backend: AvailableBackends, use_pykeops: bool = False,
