@@ -17,6 +17,9 @@ class LinearSystemTransform:
     def scale_initial_guess(self, initial_guess):
         if initial_guess is None or len(initial_guess) == 0:
             return initial_guess
+        # Warm starts come from a previous Solutions object, whose weights are stored as
+        # NumPy arrays; bring them to the solver's backend, dtype and device first.
+        initial_guess = BackendTensor.t.array(initial_guess, dtype=self.factors.dtype)
         self._validate_rows(initial_guess, "initial_guess")
         return _scale_rows(initial_guess, 1.0 / self.factors)
 

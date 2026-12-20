@@ -173,7 +173,9 @@ def test_null_stacks_mesh_like_lithology_stacks_without_their_own(relation, over
     others = [mesh for mesh in lithology.dc_meshes if mesh.stack_index != 0]
     assert [m.stack_index for m in null.dc_meshes] == [m.stack_index for m in others] == [1, 1, 2]
     for a, b in zip(null.dc_meshes, others):
-        np.testing.assert_array_equal(a.vertices, b.vertices)
+        # The two models reach the same vertices through different solves; PyTorch may round
+        # a few of them one ulp apart, so compare positions to 1e-12 rather than bit for bit.
+        np.testing.assert_allclose(a.vertices, b.vertices, rtol=0, atol=1e-12)
         np.testing.assert_array_equal(a.edges, b.edges)
         assert not len(a.vertices) or np.asarray(a.vertices)[:, 2].max() <= void_bottom + 1e-6
 
