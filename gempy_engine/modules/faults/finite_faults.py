@@ -1,7 +1,6 @@
 import numpy as np
 
-from scipy.interpolate import make_interp_spline
-
+from gempy_engine import optional_dependencies
 from gempy_engine.core.data.finite_fault import FiniteFault, TaperType
 
 _DEFAULT_SPLINE_CONTROL_POINTS = np.array([
@@ -178,6 +177,7 @@ def spline_taper(d: np.ndarray, control_points: np.ndarray) -> np.ndarray:
     if k < 1:
         # Fallback for single point or empty, though shouldn't happen with valid input
         return np.where(d < 1, y[0] if len(y) > 0 else 0.0, 0.0)
-    spline = make_interp_spline(x, y, k=k)
+    scipy = optional_dependencies.require_scipy()
+    spline = scipy.interpolate.make_interp_spline(x, y, k=k)
     s = spline(d)
     return np.where(d < 1, s, 0.0)
